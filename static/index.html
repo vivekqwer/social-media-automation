@@ -381,6 +381,15 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
               <div class="cb"><label class="row" style="gap:10px;font-weight:500"><span class="switch"><input type="checkbox" id="wr-on" checked><i></i></span>Send me the weekly report</label>
                 <div class="mut sm" id="wr-where" style="margin-top:6px"></div>
                 <details style="margin-top:8px"><summary style="cursor:pointer;font-weight:500">What it would say now</summary><div class="sm" id="wr-prev" style="white-space:pre-wrap;margin-top:6px"></div></details></div></div>
+            <div class="card" id="lv-card"><div class="ch"><div><h3>Long videos (weekly compilation)</h3><p>A 16:9 video of 8&ndash;12 minutes from your channel's best clips of the week (on topic, licensed, each creator credited), counting down to #1 &mdash; with chapters. It takes the place of one Short that day.</p></div><span class="badge" id="lv-badge">&hellip;</span></div>
+              <div class="cb"><label class="row" style="gap:10px;font-weight:500"><span class="switch"><input type="checkbox" id="lv-on" checked><i></i></span>Make long videos by themselves</label>
+                <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
+                  <select id="lv-pw" style="width:auto"><option value="1">1 a week</option><option value="2">2 a week</option><option value="3">3 a week</option></select>
+                  <select id="lv-day" style="width:auto"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select>
+                  <select id="lv-hour" style="width:auto"></select>
+                  <label class="row sm" style="gap:6px">at least <input type="number" id="lv-min" min="3" max="12" style="width:64px"> min</label>
+                  <button class="btn sm" id="lv-save">Save</button><button class="btn sm" id="lv-now"><i data-ico="plus"></i>Make one now</button></div>
+                <div class="mut sm" id="lv-st" style="margin-top:8px;line-height:1.6"></div></div></div>
             <div class="card" id="gf-card"><div class="ch"><div><h3>More views: titles, topic, length</h3><p>Switched on by the system; the administrator can switch each one off.</p></div></div>
               <div class="cb sm" style="line-height:1.7">
                 <div id="gf-hook"><b>Hook titles</b> — short titles that make people curious, in your channel's title language. Clips cut from the same video get different titles. Your own videos and titles you edited stay as they are.</div>
@@ -1449,7 +1458,24 @@ function wrPaint(r){$('#wr-on').checked=!!r.on;const b=$('#wr-badge');b.classNam
   const to=[r.mail?'your Gmail':'',r.phone?'the phone app':''].filter(Boolean).join(' and ');
   const l=r.last;$('#wr-where').innerHTML=(to?`Goes to ${to}.`:'Connect Gmail or the phone app above to receive it.')+(l?` Last: ${esc(l.week)} — ${l.skipped?'no data that week, nothing sent':[l.mail?'mail sent':'',l.phone?'phone message sent':''].filter(Boolean).join(', ')||'nothing could be sent'}.`:'');
   $('#wr-prev').textContent=r.preview||'No numbers yet — the first report comes on the first Monday with data.'}
-async function loadWeekly(){try{wrPaint(await api('/api/settings/weekly-report'))}catch(e){}loadGrowth()}
+async function loadWeekly(){try{wrPaint(await api('/api/settings/weekly-report'))}catch(e){}loadGrowth();loadLong()}
+let LV=null;
+function lvPaint(r){LV=r;$('#lv-on').checked=!!r.on;const b=$('#lv-badge');b.className='badge '+(r.on?'uploaded':'outline');b.textContent=r.on?'On':'Off';
+  const hs=$('#lv-hour');if(!hs.options.length)for(let h=0;h<24;h++)hs.add(new Option(String(h).padStart(2,'0')+':00 India time',h));
+  $('#lv-pw').value=r.per_week;$('#lv-day').value=r.day;hs.value=r.hour;$('#lv-min').value=r.min_minutes;
+  const st=(r.channels||[]).map(c=>{const l=c.last,s=c.state||{},bits=[];
+    if(l)bits.push(`Last: ${l.youtube_id?`<a href="https://youtu.be/${esc(l.youtube_id)}" target="_blank" rel="noopener">${esc(l.title||'')}</a>`:esc(l.title||'')} (${esc(l.status)}${l.minutes?`, ${l.minutes} min`:''}${l.publish_at?`, goes live ${when(l.publish_at)}`:''})${l.status==='failed'&&l.error?` — ${esc(l.error)}`:''}`);
+    else bits.push('None made yet');
+    bits.push(c.next_due?`Next: ${when(c.next_due)}`:'Next: every day of the next two weeks has one');
+    bits.push(`${c.good} good clips now (${c.need} needed)`);
+    const why=s.skipped||c.why;if(why)bits.push(`<span style="color:var(--warn,#b45309)">Skipped: ${esc(why)}</span>`);
+    return `<div><b>${esc(c.name||'Channel')}</b> — ${bits.join(' · ')}</div>`}).join('');
+  $('#lv-st').innerHTML=st||'Connect a YouTube channel first.'}
+async function loadLong(){try{lvPaint(await api('/api/settings/long-video'))}catch(e){}}
+$('#lv-on').onchange=async()=>{const el=$('#lv-on'),on=el.checked;if(LOCK){el.checked=!on;toast('Still working on the previous action…');return}
+  LOCK=true;el.disabled=true;try{const r=await api('/api/settings/long-video','POST',{on});lvPaint(r);toast(r.on?'Long videos on':'Long videos off — none are made (one already waiting still goes up)')}catch(e){el.checked=!on;fail(e)}finally{LOCK=false;el.disabled=false}};
+$('#lv-save').onclick=()=>once(async()=>{const r=await api('/api/settings/long-video','POST',{per_week:+$('#lv-pw').value,day:+$('#lv-day').value,hour:+$('#lv-hour').value,min_minutes:+$('#lv-min').value});lvPaint(r);toast('Saved — '+r.days.join(', ')+' at '+String(r.hour).padStart(2,'0')+':00 India time')},$('#lv-save'));
+$('#lv-now').onclick=()=>once(async()=>{const r=await api('/api/long-video/now','POST',{});lvPaint(r.status);toast(`Long video #${r.cid} is being made (${r.segs} clips) — goes live ${when(r.publish_at)}`)},$('#lv-now'));
 async function loadGrowth(){try{const r=await api('/api/settings/growth'),on=r.on||{};
   ['hook','retitle','niche','short'].forEach((k,i)=>{const el=$('#gf-'+k);if(el)el.classList.toggle('hide',!on[['titles.hook','titles.retitle','niche.guard','clips.short'][i]])});
   if(r.retitle)$('#gf-rt-n').textContent=`up to ${r.retitle.per_day} a day (${r.retitle.done} done so far, ${r.retitle.today} today)`;
@@ -2048,7 +2074,7 @@ const PERM_HIDE={'page.quick':'#top-quick,#nav-quick',
   'cookies.manage':'.card:has(#ck-text)','affiliate.use':'.card:has(#af-list)','account.rename':'details:has(#br-name)','account.upgrade':'details:has(#up-n)',
   'phone.use':'#ph-card','keywords.use':'#e-kw,#e-meta,.card:has(#kr-out)','ideas.autotune':'label:has(#ww-tune)','clips.reminder':'.card:has(#rm-on),label:has(#e-cta)','clips.subscribe_anim':'.card:has(#sa-on),label:has(#e-sa)',
   'clips.pc_folder':'#pc-card,[data-pcf]','clips.quality':'#qc-card,[data-qc],#e-qc','backup.use':'#bk-card','strikes.reply':'label:has(#st-auto),[data-st=send]','permissions.auto':'#pm-auto-box',
-  'titles.hook':'#gf-hook,#e-hook','titles.retitle':'#gf-retitle','niche.guard':'#gf-niche','clips.short':'#gf-short'};
+  'videos.long':'#lv-card','titles.hook':'#gf-hook,#e-hook','titles.retitle':'#gf-retitle','niche.guard':'#gf-niche','clips.short':'#gf-short'};
 const PERM_LOCK={'sources.edit':'[data-sdest],[data-lang],label.switch:has([data-autoup])'};
 function applyAccess(){
   let st=$('#acl-style');if(!st){st=document.createElement('style');st.id='acl-style';document.head.appendChild(st)}

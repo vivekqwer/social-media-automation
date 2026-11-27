@@ -94,6 +94,7 @@ PERMS = [
     ("uploads.auto", "uploads", "Automatic upload without review", True),
     ("uploads.comment", "uploads", "First comment under new videos", True),
     ("titles.retitle", "uploads", "Hook titles for videos already on YouTube that are not public yet (20 a day, uploads first)", True),
+    ("videos.long", "uploads", "Long videos: a weekly 16:9 compilation of the channel's best clips (8-12 min, app/longvideo.py)", True),
 
     ("gmail.connect", "extras", "Connect / disconnect Gmail", True),
     ("gmail.send", "extras", "Permission mails to creators (send, and read their replies)", True),
@@ -389,6 +390,10 @@ ROUTES = [
     ("GET", "/api/settings/subscribe-anim/preview.png", SIGNED, None),
     ("POST", "/api/settings/subscribe-anim", "clips.subscribe_anim", "Changed the like & subscribe animation"),  # clips.edit inside
     ("POST", "/api/subscribe-anim/remake", "clips.subscribe_anim", "Re-made waiting clips with the like & subscribe animation"),  # clips.rerender inside
+    # long videos (app/longvideo.py): the weekly 16:9 compilation
+    ("GET", "/api/settings/long-video", SIGNED, None),
+    ("POST", "/api/settings/long-video", "videos.long", "Changed long videos"),
+    ("POST", "/api/long-video/now", "videos.long", "Made a long video now"),  # clips.create inside
     ("GET", "/api/settings/comment", SIGNED, None),
     ("POST", "/api/settings/comment", "uploads.comment", "Changed the first comment"),
     ("POST", "/api/clips/{cid}/comment", "uploads.comment", None),
