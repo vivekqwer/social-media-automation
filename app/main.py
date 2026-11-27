@@ -2904,6 +2904,9 @@ def reminder_set(body: ReminderIn):
 from . import subscribe_anim as _subscribe_anim  # noqa: E402  (the animated like + subscribe + bell: its own addresses)
 
 app.router.routes.extend(_subscribe_anim.router().routes)  # plain routes of the app (FastAPI 0.165 include_router is lazy)
+from . import longvideo as _longvideo  # noqa: E402  (the weekly long video: its own addresses)
+
+app.router.routes.extend(_longvideo.router().routes)
 
 
 class CommentIn(BaseModel):
@@ -4481,6 +4484,8 @@ def _collect_jobs(can, room: dict, llm: bool, knows_ai: bool, now) -> list[dict]
         for c in s.query(Clip).filter(Clip.status == "fetching").order_by(Clip.id).limit(20):
             if not fits(dl=True) or not free(c.job_lease):
                 continue
+            if _longvideo.is_long(c):
+                continue  # a long video waits for its segments (handed out below, one per source clip)
             p = s.get(Project, c.project_id)
             own_file = p.mode == "original" and (p.license or "").endswith("(my own video)")
             if p.mode == "original" and not own_file and not workers.can_do(can, "reel"):
@@ -4511,6 +4516,13 @@ def _collect_jobs(can, room: dict, llm: bool, knows_ai: bool, now) -> list[dict]
                 # no subtitles on YouTube: the helper writes them (a helper without Whisper sends the video without)
                 job["transcribe"], job["hint"] = True, f"{p.title} {' '.join(p.tags or [])} {(p.description or '')[:300]}"
             take(job, dl=True)
+        if workers.can_do(can, "source"):  # the long video's segments: the same "source" job (app/longvideo.py)
+            try:
+                _longvideo.helper_jobs(now, JOB_LEASE, lambda: fits(dl=True), lambda job: take(job, dl=True))
+            except Exception:  # noqa: BLE001  (never stops the other jobs)
+                import logging
+
+                logging.getLogger(__name__).exception("long video: helper jobs")
         if workers.can_do(can, "tts"):
             for c in s.query(Clip).filter(Clip.tts_pending.isnot(None), Clip.tts_pending != "").order_by(Clip.id).limit(5):
                 if c.status == "fetching" or not free(c.job_lease) or not fits():
@@ -4640,6 +4652,12 @@ def worker_source(cid: int, request: Request, file: UploadFile = File(...)):
     _worker_or_401(request)
     with SessionLocal() as s:
         c = _get(s, Clip, cid)
+        if c.status != "fetching" and _longvideo.wanted(cid) is not None:  # a segment for a long video (the clip
+            s.close()  # itself is not touched)
+            try:
+                return _longvideo.deliver(cid, file.file)
+            except ValueError as e:
+                raise HTTPException(413, str(e))
         if c.status != "fetching":
             raise HTTPException(409, f"Clip is '{c.status}', not waiting for a video")
         original = s.get(Project, c.project_id).mode == "original"
@@ -5078,6 +5096,8 @@ def worker_fail(cid: int, body: WorkerFailIn, request: Request):
             c.error = "Voice-over failed on the helper PC: " + body.error[:300]
         elif body.kind == "script":
             pass
+        elif body.kind == "source" and c.status != "fetching" and _longvideo.seg_failed(cid, body.error or ""):
+            pass  # a long video's segment: tried again, left out after 3 tries (app/longvideo.py)
         elif c.status == "fetching":
             c.job_lease = None  # let it be tried again (up to 3 times in all)
             if (c.fetch_tries or 0) >= MAX_JOB_TRIES or "private" in body.error.lower() or "removed" in body.error.lower():

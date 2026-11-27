@@ -370,6 +370,11 @@ def run_render(clip_id: int):
         clip = s.get(Clip, clip_id)
         if not clip or clip.status == "held":
             return  # discarded meanwhile, or held after a strike from its creator (see strikes.py)
+        if isinstance(clip.kw, dict) and clip.kw.get("long"):  # a long video: made from many clips (app/longvideo.py)
+            from .longvideo import run as run_long
+
+            s.close()
+            return run_long(clip_id)
         if clip.pc_item_id:  # a video from the folder on the PC goes up as it is: nothing to make on the server
             from .pcfolder import NO_RENDER
 

@@ -312,6 +312,11 @@ def _process_queue():
 
             if not quality.upload_ok(s, c, p):  # the quality check, last gate: no real content -> never uploaded
                 continue
+            if isinstance(c.kw, dict) and c.kw.get("long"):  # a long video (app/longvideo.py): its switch, and no
+                from . import longvideo  # creator in it blocked since it was made (then it is made again without them)
+
+                if not longvideo.upload_ok(s, c):
+                    continue
             # atomic claim: only one worker can flip queued -> uploading
             res = s.execute(update(Clip).where(Clip.id == cid, Clip.status == "queued").values(status="uploading"))
             s.commit()
@@ -534,6 +539,7 @@ def start():
     #   learn_daily          "Auto-tune" (and the account's own auto-tune switch; sources only with "Change sources")
     #   retitle_due          "Hook titles for videos already on YouTube" (and "Hook titles"; 20 a day, uploads first)
     #   guard_due            "One topic per channel" (parks off-topic waiting clips; never more than 40% of a channel's line)
+    #   long_due             "Long videos" (and the account's own on/off in My channels; the upload also waits while it is off)
     #   strike_mails         sending the request needs "Strike responder" too (strikes.send_due); reading YouTube's notices
     #                        and the creators' answers stays with "Permission mails to creators"
     #   always: daily_backup, sweep_stale, check_helper, cleanup_disk, retry_thumbnails, check_uploads, sync_all, sync_all_watch_time,
@@ -649,6 +655,9 @@ def start():
     # in the scheduler's own thread, NOT the single render worker (Gmail can be slow; the round never waits for a lock)
     add(when_on("gmail.send", strike_mails), "interval", minutes=15, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=9))  # YouTube's notices, the request, the answer
+    from .longvideo import long_due  # the weekly long video: made at a quiet hour when the render worker is free
+    add(when_on("videos.long", long_due), "interval", minutes=30, max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=19))
     from .quality import sweep as quality_sweep
     add(when_on("clips.quality", quality_sweep), "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=17))  # queued clips: a few an hour, 30 a day at most
