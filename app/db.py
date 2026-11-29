@@ -163,6 +163,9 @@ class Clip(Base):
     cta_on = Column(Boolean)  # small "like and subscribe" reminder near the end of the video (None/True = on)
     sub_anim_on = Column(Boolean)  # animated like + subscribe + bell at the top (None/True = on; app/subscribe_anim.py)
     sub_anim_v = Column(Integer)  # what the finished video carries: None = made before it existed, 0 = without, -1 = failed, n = version
+    hook_on = Column(Boolean)  # Shorts: open with the clip's best moment + big words (None/True = on; app/hookopen.py)
+    hook_v = Column(Integer)  # what the finished video carries: None = made before it existed, 0 = without, -1 = failed, n = version
+    hook_len = Column(Float)  # seconds of that opening in front of the clip in the finished video (0 = none)
     reuploaded_as = Column(Integer)  # this video was deleted from YouTube and uploaded again as that clip
     removed_at = Column(DateTime)  # deleted from YouTube and removed from the dashboard by the owner (kept as history)
     live_noted = Column(Boolean)  # the owner was told this video went live

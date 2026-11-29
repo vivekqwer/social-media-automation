@@ -329,6 +329,7 @@ def free_uploaded(s, c: Clip, d: Path, meta_on: bool, now) -> bool:
     _keep_frame(c, p)
     vid.unlink(missing_ok=True)
     (d / "body.mp4").unlink(missing_ok=True)
+    (d / "hook.mp4").unlink(missing_ok=True)  # the Short's opening (app/hookopen.py): only needed with body.mp4
     shutil.rmtree(d / "src", ignore_errors=True)
     marker.unlink(missing_ok=True)
     return True

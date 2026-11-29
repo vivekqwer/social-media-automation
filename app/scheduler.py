@@ -200,6 +200,7 @@ def cleanup_disk():
                     if f.is_file() and f.name != "upload.mp4":
                         f.unlink(missing_ok=True)
                 (d / "body.mp4").unlink(missing_ok=True)  # out.mp4 has the same video
+                (d / "hook.mp4").unlink(missing_ok=True)  # the Short's opening (hookopen.py): only used with body.mp4
             continue  # out.mp4 stays until the PC has a confirmed copy (archive.free_uploaded above)
         if (c.status == "queued" and c.output_path and Path(c.output_path).exists() and c.thumb_path
                 and Path(c.thumb_path).exists() and age_h > 1 and not mine.exists() and not (src / "reel.mp4").exists()):
@@ -210,6 +211,7 @@ def cleanup_disk():
                     f.unlink(missing_ok=True)
             if (d / "out.mp4").exists():
                 (d / "body.mp4").unlink(missing_ok=True)
+                (d / "hook.mp4").unlink(missing_ok=True)
             continue
         keep = f"src_{int(c.start or 0)}_{int(c.end or 0) + 1}.mp4"
         if src.exists():
@@ -533,7 +535,7 @@ def start():
     #   quality_sweep        "Quality check" (and its on/off in Clips); the gate before every upload is in process_queue
     #   freshen_due          "Keyword helper" (keywords refreshed before upload)
     #   meta_due             "Instagram + Facebook" (Shorts that became public; Instagram posts finished; PC get-back)
-    #   remake_tick          "Animated like + subscribe + bell" (and the account's own switch in My channels)
+    #   remake_tick          "Animated like + subscribe + bell" or "Strong first second" (checked inside remake_tick)
     #   thumb_tests          "Thumbnails" (with swap_weak_thumbnails: the A/B test of the second thumbnail)
     #   thumb_redesign       "Thumbnail designer" (old-style thumbnails of waiting / not-yet-public clips re-made, 15 a day)
     #   learn_daily          "Auto-tune" (and the account's own auto-tune switch; sources only with "Change sources")
@@ -654,8 +656,8 @@ def start():
     from .niche_guard import guard_due
     add(when_on("niche.guard", guard_due), "interval", hours=6, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=16))  # one topic per channel: park off-topic waiting clips
-    from .subscribe_anim import remake_tick  # waiting clips made before the animation existed get it, one at a time,
-    add(when_on("clips.subscribe_anim", remake_tick), "interval", minutes=2, max_instances=1, coalesce=True,  # only
+    from .subscribe_anim import remake_tick  # waiting clips made before the animation / strong first second existed get
+    add(remake_tick, "interval", minutes=2, max_instances=1, coalesce=True,  # them, one at a time (checks both switches), only
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=9))  # when nothing else is being made
     from .autopilot import unpark_due
     add(unpark_due, "interval", hours=1, max_instances=1, coalesce=True,

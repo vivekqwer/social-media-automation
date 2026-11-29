@@ -420,6 +420,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
                 <div id="gf-retitle"><b>Scheduled videos get the new titles</b> — videos already on YouTube but not public yet, <span id="gf-rt-n">up to 20 a day</span>. Uploads always come first.</div>
                 <div id="gf-niche"><b>One topic per channel</b> — clips clearly off your channel's topic are parked (never deleted) and such videos are skipped. <span id="gf-nz-n"></span></div>
                 <div id="gf-short"><b>Shorter clips</b> — new sources make 20-second clips that end at a pause in the speech when captions are there.</div>
+                <div id="gf-hookopen" class="row" style="gap:10px;align-items:flex-start;flex-wrap:nowrap;margin-top:4px"><img id="gf-ho-img" alt="How a Short opens" style="width:72px;height:128px;object-fit:cover;border-radius:8px;flex:none;background:#26303d"><div><b>Strong first second</b> — every Short opens with its most exciting moment (about 1.5 s, picked from the most-replayed part, the loudest and busiest moment) with 2–4 big words from the thumbnail, then plays from its normal start. The title band with your face stays. Clips waiting to upload get it by themselves, one at a time; upload times stay the same. <span id="gf-ho-n" class="mut"></span></div></div>
                 <div id="gf-posts" class="mut"></div>
                 <div id="gf-pset" class="row hide" style="gap:8px;margin-top:6px;flex-wrap:wrap"><span class="mut">Super Admin — public posts a day:</span><select id="gf-pn" style="width:auto"></select><button class="btn sm" id="gf-pgo">Set</button></div></div></div>
             <div class="card"><div class="ch"><div><h3>Telegram (phone alerts &amp; control)</h3><p>Uploads, strikes, failures and helper alerts on your phone; approve clips with one tap; /status, /stats, /pause, /resume.</p></div><span class="badge" id="tg-badge">…</span></div>
@@ -524,6 +525,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
       <label class="row sm" id="e-ftitle-row" style="gap:8px;margin-top:6px" title="YouTube shows its own frame of a Short, not your thumbnail. With this on, the title and your small face are at the top of every frame, so that frame always carries them."><span class="switch"><input type="checkbox" id="e-ftitle" checked><i></i></span>Title and my face at the top of the whole Short (so YouTube's picture of it shows them)</label>
       <label class="row sm" style="gap:8px;margin-top:6px" title="One short line in a small pill, shown once near the end. No sound. The words are chosen in My channels."><span class="switch"><input type="checkbox" id="e-cta" checked><i></i></span>Small “Like, share and subscribe” line near the end (about 3 seconds)</label>
       <label class="row sm" style="gap:8px;margin-top:6px" title="YouTube-style like, subscribe and bell buttons at the top, tapped by a small hand. Switched on or off for all videos in My channels."><span class="switch"><input type="checkbox" id="e-sa" checked><i></i></span>Animated like + subscribe + bell at the top (about 3.5 seconds)</label>
+      <label class="row sm" style="gap:8px;margin-top:6px" title="Shorts only: the first ~1.5 seconds show this clip's most exciting moment with big words, then it plays from its start."><span class="switch"><input type="checkbox" id="e-ho" checked><i></i></span>Strong first second (opens with its best moment + big words)</label>
       <label class="row sm" style="gap:8px;margin-top:6px" title="Shorts: the crop follows the person instead of the centre"><span class="switch"><input type="checkbox" id="e-reframe" checked><i></i></span>Smart reframe (Shorts follow the person on screen)</label>
       <div class="fx" id="e-fx"><label><input type="checkbox" value="fade"> Fade</label><label><input type="checkbox" value="punch_in"> Punch-in</label><label><input type="checkbox" value="shake"> Shake</label><label><input type="checkbox" value="bw"> B&amp;W</label></div>
     </div>
@@ -1573,7 +1575,8 @@ $('#fm-write').onclick=()=>once(async()=>{const topic=$('#fm-topic').value.trim(
 $('#fm-now').onclick=()=>once(async()=>{const r=await api('/api/films/now','POST',{format:'short'});fmPaint(r.status);toast(`Film #${r.cid} “${r.topic}” planned — the helper PC makes it next, goes live ${when(r.publish_at)}`)},$('#fm-now'));
 $('#fm-now-long').onclick=()=>once(async()=>{const r=await api('/api/films/now','POST',{format:'long'});fmPaint(r.status);toast(`Long film #${r.cid} “${r.topic}” planned — goes live ${when(r.publish_at)}`)},$('#fm-now-long'));
 async function loadGrowth(){try{const r=await api('/api/settings/growth'),on=r.on||{};
-  ['hook','retitle','niche','short'].forEach((k,i)=>{const el=$('#gf-'+k);if(el)el.classList.toggle('hide',!on[['titles.hook','titles.retitle','niche.guard','clips.short'][i]])});
+  ['hook','retitle','niche','short','hookopen'].forEach((k,i)=>{const el=$('#gf-'+k);if(el)el.classList.toggle('hide',!on[['titles.hook','titles.retitle','niche.guard','clips.short','clips.hook_open'][i]])});
+  if(on['clips.hook_open']){const im=$('#gf-ho-img');if(im&&!im.getAttribute('src'))im.src='/api/hook-open/preview.jpg';const ho=r.hook_open||{};$('#gf-ho-n').textContent=ho.stopped?ho.stopped:ho.waiting?`${ho.waiting} waiting clip(s) still to get it (about ${ho.minutes} min when the server is free).`:''}
   if(r.retitle)$('#gf-rt-n').textContent=`up to ${r.retitle.per_day} a day (${r.retitle.done} done so far, ${r.retitle.today} today)`;
   const nz=r.niche||{};$('#gf-nz-n').textContent=nz.at?`Last check ${when(nz.at)}: ${nz.parked||0} parked.`:'';
   const p=r.posts||{};$('#gf-posts').textContent=p.n?`Public posts a day: ${p.n} (${p.times} India time).`:'';
@@ -1871,7 +1874,7 @@ function fill(c){
   $('#e-s').value=c.start;$('#e-e').value=c.end;$('#e-asp').value=c.aspect;$('#e-vol').value=c.orig_volume??1;$('#e-voff').value=c.voice_offset||0;
   $('#e-rewrite').classList.toggle('hide',!(AISRC.has(c.source_id)&&!['uploaded','uploading'].includes(c.status)));
   $('#e-refetch').parentElement.classList.toggle('hide',!!c.own_upload);
-  $('#e-ftitle').checked=c.frame_title!==false;$('#e-cta').checked=c.cta_on!==false;$('#e-sa').checked=c.sub_anim_on!==false;$('#e-ftitle-row').classList.toggle('hide',c.aspect==='16:9');
+  $('#e-ftitle').checked=c.frame_title!==false;$('#e-cta').checked=c.cta_on!==false;$('#e-sa').checked=c.sub_anim_on!==false;$('#e-ho').checked=c.hook_on!==false;$('#e-ftitle-row').classList.toggle('hide',c.aspect==='16:9');
   $('#e-fit').value=c.fit||'full';$('#e-fit-wrap').classList.toggle('hide',c.aspect==='16:9');loadSync();
   $$('#e-fx input').forEach(x=>x.checked=(c.effects||[]).includes(x.value));
   $('#e-ovs').innerHTML='';(c.overlays||[]).forEach(addOv);
@@ -1957,7 +1960,7 @@ function collect(){
     overlays:$$('.ov').map(d=>({text:$('.o-text',d).value,start:+$('.o-s',d).value,end:+$('.o-e',d).value,pos:$('.o-pos',d).value,anim:$('.o-anim',d).value,size:+$('.o-size',d).value,color:$('.o-color',d).value})).filter(o=>o.text.trim()),
     title:$('#e-mt').value,description:$('#e-md').value,tags:$('#e-mg').value.split(',').map(s=>s.trim()).filter(Boolean),voice_text:$('#e-vtext').value,
     captions:$$('#e-cues .cue').map(d=>({s:+$('.c-s',d).value,e:+$('.c-e',d).value,t:$('.c-t',d).value})).filter(c=>c.t.trim()),
-    credit_on:$('#e-credit').checked,short_cover:$('#e-tcover').checked,reframe:$('#e-reframe').checked,fit:$('#e-fit').value,frame_title:$('#e-ftitle').checked,cta_on:$('#e-cta').checked,sub_anim_on:$('#e-sa').checked,
+    credit_on:$('#e-credit').checked,short_cover:$('#e-tcover').checked,reframe:$('#e-reframe').checked,fit:$('#e-fit').value,frame_title:$('#e-ftitle').checked,cta_on:$('#e-cta').checked,sub_anim_on:$('#e-sa').checked,hook_on:$('#e-ho').checked,
     comment_on:$('#e-fc-on').checked,comment_text:$('#e-fc-text').value,
     caption_style:{on:$('#e-con').checked,lang:$('#e-clang').value,pos:$('#e-cpos').value,size:$('#e-csize').value,color:$('#e-ccol').value}};
 }
@@ -2168,7 +2171,7 @@ const PERM_HIDE={'page.quick':'#top-quick,#nav-quick',
   'ideas.competitors':'#id-add,#id-scan,#id-q','meta.use':'.card:has(#mt-box)','telegram.use':'.card:has(#tg-box)','report.weekly':'.card:has(#wr-on)','whatsapp.use':'.card:has(#wa-box)','watchdog.repair':'#wd-run','pexels.use':'.card:has(#px-key)',
   'ai.reels':'label:has(#s-ai),[data-su="ai"]','helper.manage':'[data-wa],[data-wd],[data-pcf],#wk-key,#wk-claim,#wk-phone-cmd,#wk-shared,a[href="/api/helper/download"]','google.keys':'#gk-box',
   'cookies.manage':'.card:has(#ck-text)','affiliate.use':'.card:has(#af-list)','account.rename':'details:has(#br-name)','account.upgrade':'details:has(#up-n)',
-  'phone.use':'#ph-card','keywords.use':'#e-kw,#e-meta,.card:has(#kr-out)','ideas.autotune':'label:has(#ww-tune)','clips.reminder':'.card:has(#rm-on),label:has(#e-cta)','clips.subscribe_anim':'.card:has(#sa-on),label:has(#e-sa)',
+  'phone.use':'#ph-card','keywords.use':'#e-kw,#e-meta,.card:has(#kr-out)','ideas.autotune':'label:has(#ww-tune)','clips.reminder':'.card:has(#rm-on),label:has(#e-cta)','clips.subscribe_anim':'.card:has(#sa-on),label:has(#e-sa)','clips.hook_open':'#gf-hookopen,label:has(#e-ho)',
   'clips.pc_folder':'#pc-card,[data-pcf]','clips.quality':'#qc-card,[data-qc],#e-qc','backup.use':'#bk-card','strikes.reply':'label:has(#st-auto),[data-st=send]','permissions.auto':'#pm-auto-box','creators.discover':'#pm-disc',
   'videos.long':'#lv-card','videos.films':'#fm-card','titles.hook':'#gf-hook,#e-hook','titles.retitle':'#gf-retitle','niche.guard':'#gf-niche','clips.short':'#gf-short'};
 const PERM_LOCK={'sources.edit':'[data-sdest],[data-lang],label.switch:has([data-autoup])'};

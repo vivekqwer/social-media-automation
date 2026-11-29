@@ -1147,6 +1147,7 @@ class ClipUpdate(BaseModel):
     frame_title: bool | None = None
     cta_on: bool | None = None
     sub_anim_on: bool | None = None
+    hook_on: bool | None = None
     comment_on: bool | None = None
     comment_text: str | None = Field(None, max_length=500)
 
@@ -1334,7 +1335,7 @@ def _render_sig(c: Clip) -> tuple:
     return (r2(c.start), r2(c.end), c.aspect, ovs, tuple(sorted(c.effects or [])), r2(c.voice_offset),
             r2(c.orig_volume, 1.0), caps, c.credit_on is not False, c.aspect == "9:16" and c.short_cover is not False,
             c.reframe is not False, c.fit or "full", c.voice_fit or "", c.aspect != "16:9" and c.frame_title is not False,
-            c.cta_on is not False, c.sub_anim_on is not False)
+            c.cta_on is not False, c.sub_anim_on is not False, c.aspect == "9:16" and c.hook_on is not False)
 
 
 @app.put("/api/clips/{cid}")
@@ -2110,7 +2111,7 @@ def reupload_clip(cid: int, body: ReuploadIn):
         new = Clip(**{k: getattr(c, k) for k in (
             "project_id", "start", "end", "aspect", "overlays", "effects", "voice_text", "voice_offset", "orig_volume",
             "title", "description", "tags", "destination_id", "captions", "caption_style", "thumb_text", "thumb_face",
-            "credit_on", "fit", "voice_fit", "reframe", "short_cover", "frame_title", "cta_on", "sub_anim_on", "comment_on",
+            "credit_on", "fit", "voice_fit", "reframe", "short_cover", "frame_title", "cta_on", "sub_anim_on", "hook_on", "comment_on",
             "comment_text")}, status="draft")
         s.add(new)
         s.commit()
@@ -2728,7 +2729,7 @@ def upload_lead_set(body: UploadLeadIn):
 
 
 # ---------- growth fixes (Nov 2026): hook titles, retitles, one topic per channel, shorter clips, posts a day ----------
-GROWTH_KEYS = ("titles.hook", "titles.retitle", "niche.guard", "clips.short")
+GROWTH_KEYS = ("titles.hook", "titles.retitle", "niche.guard", "clips.short", "clips.hook_open")
 
 
 @app.get("/api/settings/growth")
@@ -2739,6 +2740,15 @@ def growth_get():
     on = {k: hooks.on(k) for k in GROWTH_KEYS}
     out = {"on": on, "posts": tuneups.posts_status(), "short": {"new_len": tuneups.NEW_LEN, "window": tuneups.WINDOW},
            "niche": niche_guard.last()}
+    if on["clips.hook_open"]:
+        from . import hookopen
+
+        try:
+            h = hookopen.status()
+            out["hook_open"] = {"waiting": h.get("waiting", 0), "minutes": (h.get("remake") or {}).get("minutes", 0),
+                                "stopped": (h.get("remake") or {}).get("stopped")}
+        except Exception:  # noqa: BLE001
+            out["hook_open"] = {"waiting": 0}
     if on["titles.retitle"]:
         r = hooks.status()
         out["retitle"] = {"done": r["done"], "today": r["today"], "per_day": r["per_day"]}
@@ -2865,7 +2875,7 @@ def admin_niche_guard(body: NicheGuardIn):
 
 
 class GrowthFixIn(BaseModel):
-    key: Literal["titles.hook", "titles.retitle", "niche.guard", "clips.short"]
+    key: Literal["titles.hook", "titles.retitle", "niche.guard", "clips.short", "clips.hook_open"]
     on: bool
 
 
@@ -2919,6 +2929,8 @@ def reminder_set(body: ReminderIn):
 from . import subscribe_anim as _subscribe_anim  # noqa: E402  (the animated like + subscribe + bell: its own addresses)
 
 app.router.routes.extend(_subscribe_anim.router().routes)  # plain routes of the app (FastAPI 0.165 include_router is lazy)
+from . import hookopen as _hookopen  # noqa: E402  (the strong first second of Shorts: its card and re-make button)
+app.router.routes.extend(_hookopen.router().routes)
 from . import longvideo as _longvideo  # noqa: E402  (the weekly long video: its own addresses)
 
 app.router.routes.extend(_longvideo.router().routes)
