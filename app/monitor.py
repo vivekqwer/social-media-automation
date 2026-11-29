@@ -84,7 +84,7 @@ def check_uploads() -> dict:
     """Check every uploaded clip once. Only changes in state create alerts."""
     with SessionLocal() as s:
         rows = s.query(Clip.id, Clip.destination_id, Clip.youtube_id).filter(
-            Clip.status == "uploaded", Clip.youtube_id.isnot(None)).all()
+            Clip.status == "uploaded", Clip.youtube_id.isnot(None), Clip.removed_at.is_(None)).all()
     by_dest: dict = {}
     for cid, did, yid in rows:
         by_dest.setdefault(did, []).append((cid, yid))
@@ -101,6 +101,8 @@ def check_uploads() -> dict:
             dest = s.get(Destination, did)
             for cid, yid in items:
                 c = s.get(Clip, cid)
+                if c is None or c.removed_at is not None or str(c.yt_state or "").startswith("deleted"):
+                    continue  # deleted on purpose (the owner's own request): not YouTube's doing, no alarm, no pause
                 state, kind, msg = _state(found.get(yid))
                 prev = c.yt_state or "ok"
                 if state != prev:

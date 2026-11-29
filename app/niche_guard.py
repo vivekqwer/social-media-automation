@@ -432,13 +432,28 @@ def purge(limit: int = 20, dry: bool = False, also: list | None = None) -> dict:
         if not quota.can_update(_uploads_due_here()) or not quota.shared_room(quota.COST["update"] + quota.COST["read"]):
             out["stopped"] = "today's YouTube budget is kept for uploads"
             break
+        with SessionLocal() as s:  # marked first, so the deletion watcher never takes it for a YouTube removal
+            c = s.get(Clip, cid)
+            before = (c.yt_state, c.removed_at) if c is not None else (None, None)
+            if c is not None:
+                c.yt_state, c.removed_at = "deleted:owner", utcnow()
+                s.commit()
+
+        def _undo():
+            with SessionLocal() as s2:
+                c2 = s2.get(Clip, cid)
+                if c2 is not None:
+                    c2.yt_state, c2.removed_at = before
+                    s2.commit()
         try:
             res = youtube.delete_private_video(did, vid)
         except youtube.NeedsReconnect:
+            _undo()
             bad.add(did)
             continue
         except Exception as e:  # noqa: BLE001
             m = str(e)
+            _undo()
             log.warning("purge: could not delete %s: %s", vid, m[:200])
             if "quotaExceeded" in m or "dailyLimitExceeded" in m:
                 quota.exhaust()
@@ -446,12 +461,13 @@ def purge(limit: int = 20, dry: bool = False, also: list | None = None) -> dict:
                 break
             continue
         if res.startswith("kept:"):
+            _undo()
             out["kept"].append(vid)  # public / unlisted: never deleted by this
             continue
         with SessionLocal() as s:
             c = s.get(Clip, cid)
             if c is not None:
-                c.removed_at, c.yt_state, c.kept_private = utcnow(), "deleted", True
+                c.removed_at, c.yt_state, c.kept_private = utcnow(), "deleted:owner", True
                 c.error = "Deleted from YouTube on the owner's request: off topic for this channel."
                 s.commit()
         out["youtube"] += 1
