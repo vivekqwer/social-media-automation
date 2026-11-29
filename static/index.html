@@ -1473,9 +1473,9 @@ function lvPaint(r){LV=r;$('#lv-on').checked=!!r.on;const b=$('#lv-badge');b.cla
   $('#lv-st').innerHTML=st||'Connect a YouTube channel first.'}
 async function loadLong(){try{lvPaint(await api('/api/settings/long-video'))}catch(e){}}
 $('#lv-on').onchange=async()=>{const el=$('#lv-on'),on=el.checked;if(LOCK){el.checked=!on;toast('Still working on the previous action…');return}
-  LOCK=true;el.disabled=true;try{const r=await api('/api/settings/long-video','POST',{on});lvPaint(r);toast(r.on?'Long videos on':'Long videos off — none are made (one already waiting still goes up)')}catch(e){el.checked=!on;fail(e)}finally{LOCK=false;el.disabled=false}};
+  LOCK=true;el.disabled=true;try{const r=await api('/api/settings/long-video','POST',{on});lvPaint(r);toast(r.on?'Long videos on':'Long videos off — none are made (a finished one still goes up)')}catch(e){el.checked=!on;fail(e)}finally{LOCK=false;el.disabled=false}};
 $('#lv-save').onclick=()=>once(async()=>{const r=await api('/api/settings/long-video','POST',{per_week:+$('#lv-pw').value,day:+$('#lv-day').value,hour:+$('#lv-hour').value,min_minutes:+$('#lv-min').value});lvPaint(r);toast('Saved — '+r.days.join(', ')+' at '+String(r.hour).padStart(2,'0')+':00 India time')},$('#lv-save'));
-$('#lv-now').onclick=()=>once(async()=>{const r=await api('/api/long-video/now','POST',{});lvPaint(r.status);toast(`Long video #${r.cid} is being made (${r.segs} clips) — goes live ${when(r.publish_at)}`)},$('#lv-now'));
+$('#lv-now').onclick=()=>once(async()=>{const r=await api('/api/long-video/now','POST',{});lvPaint(r.status);toast(`Long video #${r.cid} planned (${r.segs} clips) — ${r.when==='now'?'being made now':'made tonight in the quiet hours'}, goes live ${when(r.publish_at)}`)},$('#lv-now'));
 async function loadGrowth(){try{const r=await api('/api/settings/growth'),on=r.on||{};
   ['hook','retitle','niche','short'].forEach((k,i)=>{const el=$('#gf-'+k);if(el)el.classList.toggle('hide',!on[['titles.hook','titles.retitle','niche.guard','clips.short'][i]])});
   if(r.retitle)$('#gf-rt-n').textContent=`up to ${r.retitle.per_day} a day (${r.retitle.done} done so far, ${r.retitle.today} today)`;

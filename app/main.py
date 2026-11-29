@@ -3938,6 +3938,11 @@ def retry_failed():
             p = s.get(Project, c.project_id)
             if p is None or check_edit(p, c):
                 continue
+            if _longvideo.is_long(c):  # a long video: back in the quiet-hour line (never holds the render worker now)
+                c.status, c.error, c.autoqueue = "draft", _longvideo.WAIT_NOTE, True
+                c.kw = {**c.kw, "long": {**c.kw["long"], "tries": 0}}
+                n += 1
+                continue
             res = s.execute(update(Clip).where(Clip.id == c.id, Clip.status == "failed")
                             .values(status="rendering", error=None, fetch_tries=0, job_lease=None, fetch_since=None))
             if res.rowcount:
@@ -4011,8 +4016,8 @@ def rerender_waiting(body: RerenderIn):
     with SessionLocal() as s:
         for c in s.query(Clip).filter(Clip.status.in_(["rendered", "queued"])).order_by(Clip.publish_at, Clip.id).all():
             p = s.get(Project, c.project_id)
-            if p is None or check_edit(p, c) or c.pc_item_id:  # a video from the PC folder goes up as it is
-                skipped += 1
+            if p is None or check_edit(p, c) or c.pc_item_id or _longvideo.is_long(c):  # a video from the PC folder goes
+                skipped += 1  # up as it is; a long video is made only at the quiet hour (app/longvideo.py)
                 continue
             keep_queue = c.status == "queued"
             res = s.execute(update(Clip).where(Clip.id == c.id, Clip.status.in_(["rendered", "queued"]))

@@ -1,7 +1,8 @@
 """Long videos: an automatic weekly compilation (16:9, 8-12 min) of the channel's own best clips.
 
-No AI of any kind: the clips are picked by numbers the app already has, the video is drawn with Pillow and made with
-ONE ffmpeg pass (fit + blurred fill, lower-thirds, intro and end card, loudness per segment, one x264 encode).
+No AI of any kind: the clips are picked by numbers the app already has, the pictures are drawn with Pillow and the
+video is made with ffmpeg in small steps (one encode per segment into an intermediate file, then joined without
+encoding again and the sound encoded once) so a small server never needs much memory.
 
 * What goes in: clips already made for the channel (queued or on YouTube), on topic (niche_guard.why_off), licensed for
   reuse (mode cc with a CC licence, or permission with its note — each creator's credit kept), creator not on the
@@ -12,17 +13,22 @@ ONE ffmpeg pass (fit + blurred fill, lower-thirds, intro and end card, loudness 
   about a minute around the clip and taken from (1) a section already on the server, (2) a download on the server,
   (3) the helper PC — the same "source" job a render uses (the helper posts to /api/worker/source/<that clip>; the
   server keeps it for the compilation, the clip itself is not touched), (4) as a last resort the clip's own raw
-  section or body.mp4.
+  section or body.mp4. Once the video is made the segment files are deleted (only out.mp4 + thumb.jpg stay).
 * It is a normal Clip + Project row (Project.mode "compilation", Clip.aspect "16:9", Clip.kw["long"], kw["basis"] so
   the re-spacing keeps its time): the dashboard, the upload loop, thumbnails, alerts, archive and analytics treat it
   like any other video. Shorts-only steps are off for it (Shorts cover, sticker, title band, reminder; no #shorts).
-  Any re-render of it (dashboard, watchdog, restart) comes back here through render.run_render.
-* Budget: its publish day never holds more than quota.capacity() videos (autopilot.fit_capacity) and it takes the
-  place of one Short that day (the latest Short of that day not yet on YouTube moves to the end of the line).
-* Settings: Super Admin switch "videos.long" (app/acl.py, default on; off = nothing made and a made one waits);
-  account setting "long_video" {on, per_week 1-3, day 0-6 (Mon=0), hour 0-23 India time, min_minutes 3-12}.
-  Timed job `due` (30 min): makes the next due compilation at a quiet hour (00:30-05:30 IST) when the render worker
-  is idle, at most BUILD_AHEAD before its publish time. "Make one now" on My channels does the same at once.
+  Any re-render of it (dashboard, watchdog, restart, bulk fixes) comes back here through render.run_render.
+* When it is made: only in the quiet hours (00:30-05:30 IST) — or at once when its publish time is less than 12 h away —
+  so the single render worker is never held for long while Shorts are being made. Outside those hours it waits as a
+  draft ("made at the next quiet hour"); the timed job starts it. At most MAX_TRIES failed attempts, then it stops.
+* Budget (YouTube's quota day is the Pacific day, quota.pt_day_of): its Pacific day never holds more than
+  quota.capacity() videos, it takes the place of one Short of that day (the latest one not on YouTube yet moves to the
+  end of the line), never two long videos on one day and never at the same minute as another video. When no Short of
+  that day can move (all already on YouTube), the next day where one can is used (at most 7 days later), else the
+  week is skipped with the reason.
+* Settings: Super Admin switch "videos.long" (app/acl.py, default on; off = nothing made, a made one waits, one waiting
+  for the helper is cancelled); account setting "long_video" {on, per_week 1-3, day 0-6 (Mon=0), hour 0-23 India
+  time, min_minutes 3-12} — on by default for the owner's copy, off for customers until they switch it on.
 """
 import json
 import logging
@@ -59,11 +65,14 @@ CHAPTER_MIN = float(os.getenv("LONG_VIDEO_MIN_SEG") or "10")  # YouTube: every c
 TOTAL_MAX = 12 * 60
 REUSE_DAYS = 30
 PER_CREATOR = 2
-BUILD_AHEAD = timedelta(days=3)  # made at most this long before its publish time
+BUILD_AHEAD = timedelta(days=3)  # planned at most this long before its publish time
 MIN_AHEAD = timedelta(hours=30)  # its publish time is at least this far away when it is planned
 NOW_AHEAD = timedelta(days=14)  # "Make one now" looks this far for a free day
+LATE_DAYS = 7  # no Short of the planned day can make room: the next day where one can, at most this many days later
 FETCH_MAX = timedelta(hours=10)  # waiting for the helper PC at most this long, then made with what is there
+URGENT = timedelta(hours=12)  # publish time closer than this: made at once, quiet hour or not
 RETRY_SKIPPED = timedelta(hours=12)
+MAX_TRIES = 3  # failed builds of one compilation, then it stops (never a crash loop through recover())
 QUIET_IST = (0, 30, 5, 30)  # 00:30-05:30 India time: few people watch, nothing else is being made
 THREADS = int(os.getenv("LONG_VIDEO_THREADS") or "2")  # x264 threads: the small server keeps room for the web app
 PRESET = os.getenv("LONG_VIDEO_PRESET") or "superfast"  # ~1/3 less CPU than veryfast; YouTube encodes it again anyway
@@ -71,18 +80,41 @@ CRF = os.getenv("LONG_VIDEO_CRF") or "21"
 DEFAULTS = {"on": True, "per_week": 1, "day": 5, "hour": 11, "min_minutes": 8}
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 BAD_YT = ("removed", "rejected", "blocked")
+MOVABLE = ("queued", "rendered", "draft", "fetching", "rendering")
+WAIT_NOTE = "Long video: made at the next quiet hour (00:30-05:30 India time), so Shorts are never held up."
+STATUS_TTL = 3600  # the card's "good clips now" count is worked out at most once an hour
 _lock = threading.RLock()  # kw["long"] read-modify-write (helper deliveries can arrive side by side)
-_building: set = set()
+_building: set = set()  # (customer, clip id) being made right now
+_status_cache: dict = {}
+
+
+def _tid() -> int:
+    try:
+        from . import tenant
+
+        return int(tenant.current())
+    except Exception:  # noqa: BLE001
+        return 1
 
 
 # ---------------------------------------------------------------- settings
+def _default_on() -> bool:
+    """On for the owner's copy; customers switch it on themselves."""
+    try:
+        from . import tenant
+
+        return tenant.current() == tenant.OWNER
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def settings() -> dict:
     try:
         v = json.loads(get_setting(KEY) or "{}")
     except (TypeError, ValueError):
         v = {}
     v = v if isinstance(v, dict) else {}
-    out = dict(DEFAULTS)
+    out = {**DEFAULTS, "on": _default_on()}
     out.update({k: v[k] for k in DEFAULTS if k in v})
     return clean(out)
 
@@ -102,6 +134,9 @@ def save(**kw) -> dict:
     cur.update({k: v for k, v in kw.items() if k in DEFAULTS and v is not None})
     cur = clean(cur)
     set_setting(KEY, json.dumps(cur))
+    _status_cache.clear()
+    if not cur["on"]:
+        cancel_waiting("Cancelled: long videos were switched off.")
     return cur
 
 
@@ -165,6 +200,12 @@ def quiet(now: datetime) -> bool:
     return QUIET_IST[0] * 60 + QUIET_IST[1] <= m < QUIET_IST[2] * 60 + QUIET_IST[3]
 
 
+def may_build(c, now: datetime | None = None) -> bool:
+    """Start (or resume) making it now? In the quiet hours, or when its publish time is less than URGENT away."""
+    now = now or utcnow()
+    return quiet(now) or bool(c is not None and c.publish_at and c.publish_at - now < URGENT)
+
+
 def compilations(s, dest_id: int | None = None) -> list:
     q = s.query(Clip).join(Project, Project.id == Clip.project_id).filter(Project.mode == MODE)
     if dest_id is not None:
@@ -172,15 +213,18 @@ def compilations(s, dest_id: int | None = None) -> list:
     return [c for c in q.order_by(Clip.id).all() if is_long(c)]
 
 
-def next_target(s, did: int, cfg: dict, now: datetime, until: timedelta) -> datetime | None:
-    """The first planned publish time without a compilation (and whose week still has room)."""
-    mine = [c for c in compilations(s, did) if c.removed_at is None]
-    taken = {(c.kw or {}).get("long", {}).get("target") for c in mine}
-    weeks: dict[str, int] = {}
+def next_target(s, did: int, cfg: dict, now: datetime, until: timedelta, include_failed: bool = True) -> datetime | None:
+    """The first planned publish time (the setting's day and hour) without a compilation, in a week with room. Weeks
+    are counted by the PLANNED time, never by where the video was moved. include_failed=False ("Make one now"): a
+    compilation that failed does not hold its day."""
+    mine = [c for c in compilations(s, did) if c.removed_at is None and (include_failed or c.status != "failed")]
+    taken, weeks = set(), {}
     for c in mine:
-        t = c.publish_at or _dt((c.kw or {}).get("long", {}).get("target"))
-        if t and c.status != "failed":
-            weeks[_week(t)] = weeks.get(_week(t), 0) + 1
+        t = _dt((c.kw or {}).get("long", {}).get("target"))
+        if t is None:
+            continue
+        taken.add(_iso(t))
+        weeks[_week(t)] = weeks.get(_week(t), 0) + 1
     for t in targets(cfg, now, until):
         if _iso(t) in taken or weeks.get(_week(t), 0) >= cfg["per_week"]:
             continue
@@ -210,6 +254,31 @@ def _licensed(p: Project) -> bool:
     return False
 
 
+def problem(c: Clip | None, p: Project | None) -> str:
+    """Why this clip may NOT be (or no longer be) in a compilation; '' = fine. Used when picking and right before the
+    upload (a clip deleted, removed or rejected on YouTube, kept private, its licence, its creator blocked, the
+    quality check) — the topic and the 30 days are only checked when picking."""
+    from . import quality, strikes
+
+    if c is None or p is None:
+        return "clip deleted"
+    if c.removed_at is not None or c.status in ("held",):
+        return "removed from the channel"
+    if c.kept_private:
+        return "kept private on YouTube"
+    if any(str(c.yt_state or "").startswith(b) for b in BAD_YT):
+        return "removed / rejected / blocked on YouTube"
+    if not _licensed(p):
+        return "licence does not allow reuse"
+    if strikes.is_blocked(p.channel_url):
+        return "creator on the never-use list"
+    if quality.failing(c) or (c.error or "").startswith(quality.NOTE):
+        return "rejected by the quality check"
+    if (c.error or "").startswith("Parked:"):
+        return "off topic"
+    return ""
+
+
 def used_recently(s, now: datetime) -> set[int]:
     since = now - timedelta(days=REUSE_DAYS)
     out = {int(k) for k, v in _load(USED_KEY).items() if (_dt(v) or now) >= since and str(k).isdigit()}
@@ -227,7 +296,7 @@ def _views(s, ids: list[str]) -> dict:
 
 def candidates(s, dest_id: int, now: datetime | None = None) -> tuple[list[dict], dict]:
     """(good clips best first, {reason: how many were left out})."""
-    from . import niche_guard, quality, strikes
+    from . import niche_guard, quality
 
     now = now or utcnow()
     prof = niche_guard.profile(s, dest_id)
@@ -244,26 +313,15 @@ def candidates(s, dest_id: int, now: datetime | None = None) -> tuple[list[dict]
     for c, p in rows:
         if p.mode == MODE or is_long(c):
             continue
-        if not _licensed(p):
-            skip("licence does not allow reuse")
-            continue
-        if strikes.is_blocked(p.channel_url):
-            skip("creator on the never-use list")
-            continue
-        if quality.failing(c) or (c.error or "").startswith(quality.NOTE):
-            skip("rejected by the quality check")
-            continue
-        if any(str(c.yt_state or "").startswith(b) for b in BAD_YT):
-            skip("removed / rejected / blocked on YouTube")
-            continue
-        if (c.error or "").startswith("Parked:") or niche_guard.why_off(prof, p.title, p.tags, p.channel_url, p.mode):
-            skip("off topic")
-            continue
-        if c.id in used:
-            skip(f"used in a compilation in the last {REUSE_DAYS} days")
-            continue
-        if not p.video_id or (c.end or 0) - (c.start or 0) < 5:
-            skip("no source video")
+        why = problem(c, p)
+        if not why and niche_guard.why_off(prof, p.title, p.tags, p.channel_url, p.mode):
+            why = "off topic"
+        if not why and c.id in used:
+            why = f"used in a compilation in the last {REUSE_DAYS} days"
+        if not why and (not p.video_id or (c.end or 0) - (c.start or 0) < 5):
+            why = "no source video"
+        if why:
+            skip(why)
             continue
         q = (c.quality or {}).get("score")
         try:
@@ -427,7 +485,7 @@ def meta(segs: list[dict], starts: list[float], topic: str, channel: str, lang: 
     return {"title": title, "description": _cut("\n".join(lines).strip(), 4900), "tags": tags}
 
 
-# ---------------------------------------------------------------- planning (rows) and the publish time
+# ---------------------------------------------------------------- the publish time (Pacific day = YouTube's quota day)
 def _posts(s) -> tuple[int, str | None, int]:
     from . import tuneups
 
@@ -448,39 +506,57 @@ def _posts(s) -> tuple[int, str | None, int]:
     return max(1, n), times, tz
 
 
-def place(s, c: Clip, target: datetime) -> dict:
-    """The compilation's publish time: its day never holds more than quota.capacity() videos (all channels), and it
-    takes the place of one Short of that day — the latest one not on YouTube yet moves to the end of the line."""
-    from .autopilot import HOLDS_SLOT, SLOT_LOCK, _next_slot, fit_capacity
+def place(s, dest_id: int, target: datetime, skip_id: int | None = None) -> dict:
+    """Where the compilation goes: {"slot", "moved", "late_days"} or {"skipped": why}. Changes (a Short moved to the
+    end of its line) are flushed in `s`; the caller commits them together with the compilation, or rolls back.
 
+    Per Pacific day (YouTube's quota day): never more than quota.capacity() videos, never two long videos, never at the
+    same minute as another video. It takes one Short's place: when the day is full (or this channel already has its
+    posts-a-day there) the latest Short of that day that is not on YouTube yet — this channel's first — moves to the end
+    of its line. If none can move, the next day where one can (at most LATE_DAYS later)."""
+    from . import quota
+    from .autopilot import HOLDS_SLOT, SLOT_LOCK, _next_slot
+
+    cap = quota.capacity()
+    n, times, tz = _posts(s)
+    why = "every day of the week after it is full of videos already on YouTube"
     with SLOT_LOCK:
-        slot = fit_capacity(s, target, None, 0, skip_id=c.id)
-        c.publish_at = slot
-        s.flush()
-        n, times, tz = _posts(s)
-        day = slot.replace(tzinfo=timezone.utc).astimezone(IST).date()
-        same = [x for x in s.query(Clip).filter(Clip.destination_id == c.destination_id, Clip.id != c.id,
-                                               Clip.status.in_(HOLDS_SLOT), Clip.publish_at.isnot(None),
-                                               Clip.publish_at.between(slot - timedelta(days=1), slot + timedelta(days=1)))
-                if x.publish_at.replace(tzinfo=timezone.utc).astimezone(IST).date() == day and not is_long(x)]
-        moved = None
-        if len(same) + 1 > n:
-            movable = [x for x in same if x.youtube_id is None and x.status in ("queued", "rendered", "draft", "fetching",
-                                                                               "rendering")
-                       and x.pc_item_id is None and not (x.kw or {}).get("basis")]
-            if movable:
-                m = max(movable, key=lambda x: (x.publish_at, x.id))
-                was = m.publish_at
-                m.publish_at = None
-                s.flush()
-                m.publish_at = _next_slot(s, 24, c.destination_id, times, tz)
-                s.flush()
-                moved = {"cid": m.id, "from": _iso(was), "to": _iso(m.publish_at)}
-        return {"slot": slot, "moved": moved}
+        for k in range(LATE_DAYS + 1):
+            slot = target + timedelta(days=k)
+            pday = quota.pt_day_of(slot)
+            rows = [x for x in s.query(Clip).filter(Clip.status.in_(HOLDS_SLOT), Clip.publish_at.isnot(None),
+                                                    Clip.publish_at.between(slot - timedelta(hours=36),
+                                                                            slot + timedelta(hours=36)))
+                    if x.id != skip_id and quota.pt_day_of(x.publish_at) == pday]
+            if any(abs((x.publish_at - slot).total_seconds()) < 60 for x in rows):
+                why = "another video already goes public at that minute"
+                continue
+            if any(is_long(x) for x in rows):
+                why = "that day already has a long video"
+                continue
+            mine = [x for x in rows if x.destination_id == dest_id]
+            if len(rows) < cap and len(mine) < n:
+                return {"slot": slot, "moved": None, "late_days": k}  # room without moving anything
+            movable = [x for x in rows if x.youtube_id is None and x.status in MOVABLE and x.pc_item_id is None
+                       and not (x.kw or {}).get("basis")]
+            pick = [x for x in movable if x.destination_id == dest_id] or (movable if len(rows) >= cap else [])
+            if not pick:
+                why = "every Short of that day is already on YouTube"
+                continue
+            m = max(pick, key=lambda x: (x.publish_at, x.id))
+            was = m.publish_at
+            m.publish_at = None
+            s.flush()
+            m.publish_at = _next_slot(s, 24, m.destination_id, times, tz)
+            s.flush()
+            return {"slot": slot, "moved": {"cid": m.id, "from": _iso(was), "to": _iso(m.publish_at)}, "late_days": k}
+    return {"skipped": f"no day from {_iso(target)[:10]} to {LATE_DAYS} days later could take it ({why})"}
 
 
+# ---------------------------------------------------------------- planning (rows)
 def plan(dest_id: int, target: datetime, cfg: dict | None = None, by: str = "timed") -> dict:
-    """Pick the clips and create the compilation's rows (status "rendering"). {"cid"} or {"skipped": why}."""
+    """Pick the clips, find the day, create the compilation's rows (status "draft": made by the render worker at the
+    next quiet hour, or at once when urgent). {"cid", ...} or {"skipped": why}."""
     cfg = cfg or settings()
     now = utcnow()
     with SessionLocal() as s:
@@ -495,7 +571,12 @@ def plan(dest_id: int, target: datetime, cfg: dict | None = None, by: str = "tim
                 why += ". Left out: " + ", ".join(f"{v} {k}" for k, v in sorted(left_out.items(), key=lambda kv: -kv[1])[:4])
             _note_state(dest_id, skipped=why, target=_iso(target), tried=_iso(now))
             return {"skipped": why}
-        # how many: enough minutes, never more than 12 minutes in all
+        placed = place(s, dest_id, target)
+        if placed.get("skipped"):
+            s.rollback()
+            why = "Long video for " + _iso(target)[:10] + " skipped: " + placed["skipped"]
+            _note_state(dest_id, skipped=why, target=_iso(target), tried=_iso(now))
+            return {"skipped": why}
         n = min(MAX_SEGS, len(picks), max(MIN_CLIPS, int(cfg["min_minutes"] * 60 // 50)))
         segs = windows(picks[:n], cfg["min_minutes"])
         while sum(x["we"] - x["ws"] for x in segs) + INTRO_S + END_S > TOTAL_MAX and len(segs) > MIN_CLIPS:
@@ -509,8 +590,7 @@ def plan(dest_id: int, target: datetime, cfg: dict | None = None, by: str = "tim
         from .metadata import lang_of
 
         week = _week(target)
-        tmp = Clip(destination_id=dest_id)
-        lang = lang_of(tmp)
+        lang = lang_of(Clip(destination_id=dest_id))
         m = meta(segs, [0.0] * len(segs), topic, d.name or "", lang, week)
         p = Project(url="", video_id=None, title=m["title"], channel=d.name or "", channel_url=None,
                     license="Compilation of the channel's own licensed clips (each creator credited)", mode=MODE,
@@ -519,18 +599,16 @@ def plan(dest_id: int, target: datetime, cfg: dict | None = None, by: str = "tim
         s.add(p)
         s.flush()
         est = sum(x["we"] - x["ws"] for x in segs) + INTRO_S + END_S
+        words = (f"TOP {len(segs)} STREET FOOD" if topic == "Indian Street Food" else f"TOP {len(segs)} {topic.upper()}")[:60]
         c = Clip(project_id=p.id, start=0.0, end=round(est, 2), aspect="16:9", title=m["title"],
                  description=m["description"], tags=m["tags"], destination_id=dest_id, autoqueue=True,
                  meta_edited=True, short_cover=False, reframe=False, frame_title=False, cta_on=False, sub_anim_on=False,
-                 sub_anim_v=0, credit_on=False, comment_on=None, status="rendering",
-                 thumb_text=(f"TOP {len(segs)} STREET FOOD" if topic == "Indian Street Food" else f"TOP {len(segs)} {topic}")[:60],
+                 sub_anim_v=0, credit_on=False, status="draft", error=WAIT_NOTE, publish_at=placed["slot"], thumb_text=words,
                  quality={"override": True, "by": "long", "note": "made only from clips that passed the quality check"},
-                 kw={"basis": "long", "long": {"v": 1, "target": _iso(target), "week": week, "topic": topic, "lang": lang,
-                                               "by": by, "segs": segs, "at": _iso(now)}})
+                 kw={"basis": "long", "long": {"v": 2, "target": _iso(target), "week": week, "topic": topic, "lang": lang,
+                                               "by": by, "segs": segs, "at": _iso(now), "moved": placed["moved"],
+                                               "late_days": placed["late_days"], "tries": 0}})
         s.add(c)
-        s.flush()
-        placed = place(s, c, target)
-        c.kw = {**c.kw, "long": {**c.kw["long"], "moved": placed["moved"]}}
         s.commit()
         cid = c.id
         with _lock:
@@ -540,23 +618,34 @@ def plan(dest_id: int, target: datetime, cfg: dict | None = None, by: str = "tim
             used.update({str(x["cid"]): _iso(now) for x in segs})
             set_setting(USED_KEY, json.dumps(used))
         _note_state(dest_id, made=cid, target=_iso(target), skipped=None, publish=_iso(placed["slot"]))
+    _status_cache.clear()
     try:
         from . import acl
 
         acl.record_here(PERM, f"Long video planned: {m['title'][:100]} (#{cid}, {len(segs)} clips)")
     except Exception:  # noqa: BLE001
         pass
-    return {"cid": cid, "segs": len(segs), "publish_at": _iso(placed["slot"]), "moved": placed["moved"]}
+    return {"cid": cid, "segs": len(segs), "publish_at": _iso(placed["slot"]), "moved": placed["moved"],
+            "late_days": placed["late_days"]}
 
 
 def make(dest_id: int, target: datetime, cfg: dict | None = None, by: str = "timed") -> dict:
+    """Plan it, and start making it when that is allowed now (else the timed job starts it at the quiet hour)."""
     res = plan(dest_id, target, cfg, by)
     if res.get("cid"):
-        from .jobs import executor
-        from .render import run_render
-
-        executor.submit(run_render, res["cid"])  # by its usual name: the watchdog sees the job (run_render comes here)
+        with SessionLocal() as s:
+            start = may_build(s.get(Clip, res["cid"]))
+        res["when"] = "now" if start else "quiet"
+        if start:
+            _submit(res["cid"])
     return res
+
+
+def _submit(cid: int):
+    from .jobs import executor
+    from .render import run_render
+
+    executor.submit(run_render, cid)  # by its usual name: the watchdog sees the job (run_render comes here)
 
 
 # ---------------------------------------------------------------- the footage
@@ -593,7 +682,7 @@ def _covering(x: dict) -> tuple[Path, float, float] | None:
 
 
 def _set_segs(cid: int, fn) -> dict | None:
-    """Change kw["long"]["segs"] of a compilation under the lock (fresh read, one write)."""
+    """Change kw["long"] of a compilation under the lock (fresh read, one write): fn(segs, long_dict)."""
     with _lock, SessionLocal() as s:
         c = s.get(Clip, cid)
         if c is None or not is_long(c):
@@ -605,6 +694,9 @@ def _set_segs(cid: int, fn) -> dict | None:
         c.kw = {**c.kw, "long": lg}
         s.commit()
         return lg
+
+
+OUT_STATES = ("gone", "blocked", "dropped", "late")
 
 
 def gather(cid: int, allow_helper: bool = True) -> str:
@@ -620,8 +712,12 @@ def gather(cid: int, allow_helper: bool = True) -> str:
         since = _dt(c.kw["long"].get("fetch_since"))
     blocked_server = False
     for x in segs:
-        if x.get("state") in ("have", "gone", "blocked", "local"):
+        if x.get("state") in OUT_STATES:
             continue
+        if x.get("state") in ("have", "local"):
+            if x.get("path") and Path(x["path"]).exists():
+                continue
+            x["state"] = "plan"  # the file went (deleted after the last build): fetched again
         if strikes.is_blocked(x.get("url")):
             x["state"] = "blocked"
             continue
@@ -647,6 +743,7 @@ def gather(cid: int, allow_helper: bool = True) -> str:
                     blocked_server = True  # the server is blocked: the rest goes to the helper at once
                 else:
                     log.info("long video %s: segment %s: %s", cid, x["cid"], str(e)[:150])
+            finally:
                 shutil.rmtree(f.parent / f"dl_{x['cid']}", ignore_errors=True)
         x["state"] = "want"
     helper = allow_helper and workers.any_recent("source")
@@ -680,6 +777,18 @@ def gather(cid: int, allow_helper: bool = True) -> str:
 
 
 # ---------------------------------------------------------------- the helper PC (the same "source" job as a render)
+def cancel_waiting(why: str) -> int:
+    """Compilations waiting for the helper PC are cancelled (their helper jobs end with them)."""
+    n = 0
+    with SessionLocal() as s:
+        for c in s.query(Clip).filter(Clip.status.in_(["fetching", "draft"])).all():
+            if is_long(c) and c.youtube_id is None:
+                c.status, c.error, c.job_lease, c.fetch_since, c.autoqueue = "failed", why, None, None, False
+                n += 1
+        s.commit()
+    return n
+
+
 def helper_jobs(now: datetime, lease: timedelta, room, give=None) -> list[dict]:
     """Jobs for a helper's poll (main._collect_jobs): one "source" job per segment still wanted. clip_id is the
     clip the segment comes from — the helper posts the file to /api/worker/source/<that clip>, and deliver() keeps it.
@@ -687,6 +796,9 @@ def helper_jobs(now: datetime, lease: timedelta, room, give=None) -> list[dict]:
     jobs = []
     with SessionLocal() as s:
         ids = [c.id for c in s.query(Clip).filter(Clip.status == "fetching").order_by(Clip.id).all() if is_long(c)]
+    if ids and (not allowed() or not settings()["on"]):
+        cancel_waiting("Cancelled: long videos are switched off for this account.")
+        return []
     for cid in ids:
         picked = []
 
@@ -773,27 +885,28 @@ def seg_failed(cid: int, error: str) -> bool:
 
 
 def _resume(lid: int):
+    """Everything is in: made now when allowed, else at the next quiet hour (a draft the timed job starts)."""
     with SessionLocal() as s:
-        r = s.execute(update(Clip).where(Clip.id == lid, Clip.status == "fetching").values(status="rendering",
-                                                                                          fetch_since=None, job_lease=None))
+        c = s.get(Clip, lid)
+        now_ok = may_build(c)
+        r = s.execute(update(Clip).where(Clip.id == lid, Clip.status == "fetching").values(
+            status="rendering" if now_ok else "draft", error=None if now_ok else WAIT_NOTE, fetch_since=None, job_lease=None))
         s.commit()
-    if r.rowcount == 1:
-        from .jobs import executor
-        from .render import run_render
-
-        executor.submit(run_render, lid)
+    if r.rowcount == 1 and now_ok:
+        _submit(lid)
 
 
 # ---------------------------------------------------------------- making the video
 def run(cid: int):
     """render.run_render for a compilation: get the footage, make the video, thumbnail, final words, queue it."""
-    if cid in _building:
+    key = (_tid(), cid)
+    if key in _building:
         return
-    _building.add(cid)
+    _building.add(key)
     try:
         _run(cid)
     finally:
-        _building.discard(cid)
+        _building.discard(key)
 
 
 def _fail(cid: int, why: str):
@@ -804,12 +917,22 @@ def _fail(cid: int, why: str):
         c = s.get(Clip, cid)
         if c is not None:
             _note_state(c.destination_id, skipped=why, made=cid)
+    _status_cache.clear()
 
 
 def _run(cid: int):
     with SessionLocal() as s:
         c = s.get(Clip, cid)
         if c is None or c.status in ("uploading", "uploaded", "held"):
+            return
+        if int((c.kw.get("long") or {}).get("tries") or 0) >= MAX_TRIES:
+            s.close()
+            _fail(cid, f"Long video stopped after {MAX_TRIES} failed attempts. Press Make one now for a new one.")
+            return
+        if not may_build(c):  # not now: the single render worker is kept free for Shorts until the quiet hour
+            s.execute(update(Clip).where(Clip.id == cid, Clip.status.in_(["draft", "rendering", "failed", "rendered", "queued"]))
+                      .values(status="draft", error=WAIT_NOTE, autoqueue=True))
+            s.commit()
             return
         res = s.execute(update(Clip).where(Clip.id == cid, Clip.status.notin_(["uploading", "uploaded", "held"]))
                         .values(status="rendering", error=None))
@@ -848,39 +971,46 @@ def _run(cid: int):
         return
     for i, x in enumerate(segs):  # renumber the countdown after any left out
         x["num"] = len(segs) - i
+    _set_segs(cid, lambda _s, l2: l2.update(tries=int(l2.get("tries") or 0) + 1))  # counted before: a crash counts too
     wd = workdir(cid)
     wd.mkdir(parents=True, exist_ok=True)
     topic = lg.get("topic") or "Best"
     title = title_for(len(segs), topic, [x["name"] for x in reversed(segs)], lg.get("lang") or "en", lg.get("week") or "")
     try:
-        info = compose(segs, wd / "out.tmp.mp4", title=title, channel=channel, topic=topic, work=wd)
+        info = compose(segs, wd / "out.tmp.mp4", title=title, channel=channel, topic=topic, work=wd / "work")
     except Exception as e:  # noqa: BLE001
         (wd / "out.tmp.mp4").unlink(missing_ok=True)
-        _fail(cid, "Long video could not be made: " + str(e)[-400:])
+        with SessionLocal() as s:
+            tries = int((s.get(Clip, cid).kw.get("long") or {}).get("tries") or 0)
+        _fail(cid, f"Long video could not be made (attempt {tries} of {MAX_TRIES}): " + str(e)[-400:])
         return
     (wd / "out.tmp.mp4").replace(wd / "out.mp4")
     m = meta(segs, info["starts"], topic, channel, lg.get("lang") or "en", lg.get("week") or "", info["duration"])
+    words = f"TOP {len(segs)} " + ("STREET FOOD" if topic == "Indian Street Food" else topic.upper())
     thumb, tnote = None, None
     try:
-        thumb = make_thumb(cid, segs, f"TOP {len(segs)} " + ("STREET FOOD" if topic == "Indian Street Food" else topic.upper()))
+        thumb = make_thumb(cid, segs, words)
     except Exception as e:  # noqa: BLE001  (the upload makes one if this failed: scheduler._ensure_thumb)
         tnote = f"Thumbnail could not be made: {str(e)[:150]}"
+    clean_files(cid)  # only out.mp4 + thumb.jpg stay
     with SessionLocal() as s:
         c = s.get(Clip, cid)
         p = s.get(Project, c.project_id)
         if c is None or c.status != "rendering":
             return
         lg2 = dict(c.kw["long"])
+        done = {(x["cid"], x["ws"]) for x in segs}
+        lg2["segs"] = [{**x, "used": (x["cid"], x["ws"]) in done} for x in lg2["segs"]]
         lg2.update(built=_iso(utcnow()), duration=round(info["duration"], 2), starts=info["starts"],
-                   cpu=info.get("cpu"), used=[x["cid"] for x in segs])
+                   cpu=info.get("cpu"), peak_mb=info.get("peak_mb"), used=[x["cid"] for x in segs])
         c.kw = {**c.kw, "long": lg2}
         c.title = p.title = m["title"]
         c.description = p.description = m["description"]
         c.tags = p.tags = m["tags"]
-        c.end = p.duration = round(info["duration"], 2)
+        c.end = round(info["duration"], 2)
         p.duration = int(info["duration"])
         c.output_path = str(wd / "out.mp4")
-        c.thumb_text = f"TOP {len(segs)} " + ("STREET FOOD" if topic == "Indian Street Food" else topic.upper())
+        c.thumb_text = words
         if thumb:
             c.thumb_path, c.thumb_note, c.thumb_style = str(thumb), None, "d1"
         elif tnote:
@@ -889,6 +1019,7 @@ def _run(cid: int):
         c.error = None
         s.commit()
         _note_state(c.destination_id, made=cid, skipped=None, built=_iso(utcnow()))
+    _status_cache.clear()
     try:
         from .telegram import esc, notify
 
@@ -897,26 +1028,49 @@ def _run(cid: int):
         pass
 
 
-def upload_ok(s, c: Clip) -> bool:
-    """scheduler._process_queue, right before the upload: the switch is on and no creator in it was blocked since it
-    was made (if one was, it is made again without that creator — never uploaded with them)."""
-    from . import strikes
+def clean_files(cid: int):
+    """After a build: the segment files, download leftovers and the work files go; out.mp4 + thumb.jpg stay."""
+    wd = workdir(cid)
+    for name in ("seg", "work"):
+        shutil.rmtree(wd / name, ignore_errors=True)
+    for f in wd.glob("*.tmp.mp4"):
+        f.unlink(missing_ok=True)
 
+
+def upload_ok(s, c: Clip) -> bool:
+    """scheduler._process_queue, right before the upload: the switch is on, and every clip in it is still fine (not
+    deleted, removed / rejected / blocked on YouTube, kept private, licence, creator not blocked, quality). Otherwise it
+    is made again without those clips (at the quiet hour) — or, with fewer than MIN_BUILD left, it is not uploaded."""
     if not allowed():
         return False
-    bad = [x for x in c.kw["long"].get("segs", []) if x.get("state") in ("have", "local") and strikes.is_blocked(x.get("url"))]
+    lg = dict(c.kw["long"])
+    bad = {}
+    for x in lg.get("segs", []):
+        if x.get("state") not in ("have", "local") or x.get("used") is False:
+            continue
+        sc = s.get(Clip, x["cid"])
+        why = problem(sc, s.get(Project, sc.project_id) if sc is not None and sc.project_id else None)
+        if not why and x.get("url"):
+            from . import strikes
+
+            why = "creator on the never-use list" if strikes.is_blocked(x["url"]) else ""
+        if why:
+            bad[(x["cid"], x["ws"])] = why
     if not bad:
         return True
-    keys = {(x["cid"], x["ws"]) for x in bad}
-    lg = dict(c.kw["long"])
-    lg["segs"] = [{**x, "state": "blocked"} if (x["cid"], x["ws"]) in keys else x for x in lg["segs"]]
-    c.kw = {**c.kw, "long": lg}
-    c.status, c.error = "rendering", "Made again without a creator now on the never-use list."
+    lg["segs"] = [{**x, "state": "dropped", "why": bad[(x["cid"], x["ws"])]} if (x["cid"], x["ws"]) in bad else x
+                  for x in lg["segs"]]
+    left = [x for x in lg["segs"] if x.get("state") not in OUT_STATES and x.get("used") is not False]
+    c.kw = {**c.kw, "long": {**lg, "tries": 0}}
+    reasons = ", ".join(sorted(set(bad.values())))
+    if len(left) < MIN_BUILD:
+        c.status, c.output_path = "failed", None
+        c.error = f"Long video not uploaded: {len(bad)} of its clips may not be used any more ({reasons}); fewer than {MIN_BUILD} left."
+        s.commit()
+        return False
+    c.status, c.error = "rendering", f"Made again without {len(bad)} clip(s) that may not be used any more ({reasons})."
     s.commit()
-    from .jobs import executor
-    from .render import run_render
-
-    executor.submit(run_render, c.id)
+    _submit(c.id)
     return False
 
 
@@ -1118,7 +1272,7 @@ def make_thumb(cid: int, segs: list[dict], words: str) -> Path:
     return thumbdesign.compose(img, 1280, 720, ws, True, thumbdesign.layout_for(cid), face, fscale, wd, wd / "thumb.jpg")
 
 
-# ---------------------------------------------------------------- one ffmpeg pass
+# ---------------------------------------------------------------- ffmpeg, in small steps
 def _has_audio(path: Path) -> bool:
     r = subprocess.run([ffmpeg_bin(), "-hide_banner", "-i", str(path)], capture_output=True, text=True, timeout=60)
     return "Audio:" in r.stderr
@@ -1130,9 +1284,85 @@ def _seconds(path: Path) -> float:
     return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
 
 
+def _rss_mb(pid: int) -> float | None:
+    """Memory in use by one process (MB), or None when it cannot be read."""
+    try:
+        import psutil  # optional
+
+        return psutil.Process(pid).memory_info().rss / 2 ** 20
+    except ImportError:
+        pass
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        if os.name == "posix":
+            with open(f"/proc/{pid}/status") as f:
+                for ln in f:
+                    if ln.startswith("VmRSS:"):
+                        return int(ln.split()[1]) / 1024
+            return None
+        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10)
+        m = re.search(r'"([\d,.\s]+) K"', r.stdout)
+        return int(re.sub(r"\D", "", m.group(1))) / 1024 if m else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ff(args: list, stats: dict, timeout: int = 3600):
+    """Run one ffmpeg step (low priority on the server), adding its CPU seconds and peak memory to `stats`."""
+    cmd = [ffmpeg_bin(), "-y", "-hide_banner", "-nostats", "-benchmark", "-filter_complex_threads", "1"] + args
+    if os.name == "posix" and shutil.which("nice"):
+        cmd = ["nice", "-n", "15"] + cmd
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    peak, box = 0.0, {}
+
+    def watch():
+        nonlocal peak
+        while p.poll() is None:
+            v = _rss_mb(p.pid)
+            if v:
+                peak = max(peak, v)
+            time.sleep(0.5)
+    w = threading.Thread(target=watch, daemon=True)
+    if os.name == "posix":  # elsewhere ffmpeg's own -benchmark maxrss is used (no extra process per look)
+        w.start()
+    try:
+        box["err"] = p.communicate(timeout=timeout)[1] or ""
+    except subprocess.TimeoutExpired:
+        p.kill()
+        raise RuntimeError("ffmpeg took too long")
+    if w.is_alive():
+        w.join(2)
+    err = box["err"]
+    if p.returncode != 0:
+        lines = [ln for ln in err.splitlines() if "rror" in ln or "nvalid" in ln or "No such" in ln]
+        raise RuntimeError("ffmpeg: " + (" | ".join(lines) or err)[-600:])
+    m = re.search(r"bench: utime=([\d.]+)s stime=([\d.]+)s", err)
+    if m:
+        stats["cpu"] = stats.get("cpu", 0.0) + float(m.group(1)) + float(m.group(2))
+    m = re.search(r"maxrss=(\d+)KiB", err)  # ffmpeg's own peak (where the system reports it)
+    if m:
+        peak = max(peak, int(m.group(1)) / 1024)
+    stats["peak_mb"] = max(stats.get("peak_mb", 0.0), peak)
+
+
+def _enc() -> list:
+    """The same video settings for every piece (so they join without encoding again), sound kept as PCM until the end."""
+    return ["-c:v", "libx264", "-preset", PRESET, "-crf", CRF, "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", str(FPS * 2),
+            "-threads", str(THREADS), "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-video_track_timescale", "15360"]
+
+
+def _hold(sec: float, fmt: str) -> str:
+    """A picture read once and repeated (no decode per frame)."""
+    return f"format={fmt},loop=loop={int(round(sec * FPS)) - 1}:size=1:start=0,settb=1/{FPS},setpts=N,setsar=1"
+
+
 def compose(segs: list[dict], out: Path, *, title: str, channel: str, topic: str, work: Path) -> dict:
-    """The whole video in ONE ffmpeg pass. segs (play order): {path, lead, sec, num, name, creator}.
-    Returns {"duration", "starts" (each segment's start in the video), "cpu"}."""
+    """The whole video: one encode per piece (intro, each segment with its lower-third, end card) into an intermediate
+    file, then the pieces joined without encoding again and the sound encoded once (peak memory = one piece).
+    segs (play order): {path, lead, sec, num, name, creator}. Returns {"duration", "starts", "cpu", "peak_mb"}."""
+    from .ingest import video_size
+
     work.mkdir(parents=True, exist_ok=True)
     parts = []
     for i, x in enumerate(segs):
@@ -1141,8 +1371,6 @@ def compose(segs: list[dict], out: Path, *, title: str, channel: str, topic: str
         sec = min(float(x.get("sec") or have), have) if have > 0 else float(x.get("sec") or 0)
         if sec < 3:
             continue
-        from .ingest import video_size
-
         wh = video_size(p) or (W, H)
         lt, ltxy = lower_third(x["num"], x["name"], x["creator"], work / f"lt_{i}.png")
         parts.append({**x, "sec": round(sec, 3), "audio": _has_audio(p), "wide": abs(wh[0] / max(1, wh[1]) - W / H) < 0.06,
@@ -1159,83 +1387,84 @@ def compose(segs: list[dict], out: Path, *, title: str, channel: str, topic: str
         from . import subscribe_anim
 
         sticker = subscribe_anim.build(150)
+        sw = subscribe_anim.geometry(150)["canvas"][0]
     except Exception as e:  # noqa: BLE001  (the end card is still made without the animation)
+        sticker = None
         log.info("long video: sticker: %s", str(e)[:150])
-    # pictures (intro, lower-thirds, end card) are read ONCE and repeated by the loop filter (no PNG decode per frame)
-    hold = lambda sec, fmt: (f"format={fmt},loop=loop={int(round(sec * FPS)) - 1}:size=1:start=0,"  # noqa: E731
-                             f"settb=1/{FPS},setpts=N,setsar=1")
-    args = [ffmpeg_bin(), "-y", "-hide_banner", "-nostats", "-benchmark", "-framerate", str(FPS), "-i", str(intro)]
-    for x in parts:
-        args += ["-ss", f"{float(x.get('lead') or 0):.3f}", "-t", f"{x['sec']:.3f}", "-i", str(x["path"])]
-    for x in parts:
-        args += ["-framerate", str(FPS), "-i", x["lt"]]
-    end_idx = 1 + 2 * len(parts)
-    args += ["-framerate", str(FPS), "-i", str(endp)]
-    if sticker:
-        args += ["-i", str(sticker)]
+    stats, pieces = {}, []
+    t0 = time.time()
     norm = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
-    fc = [f"[0:v]{hold(INTRO_S, 'yuv420p')},fade=t=in:st=0:d=0.3,fade=t=out:st={INTRO_S - 0.35:.2f}:d=0.35[v0]",
-          f"anullsrc=r=48000:cl=stereo,atrim=0:{INTRO_S},asetpts=PTS-STARTPTS[a0]"]
+    # the intro
+    piece = work / "p000.mov"
+    _ff(["-framerate", str(FPS), "-i", str(intro), "-filter_complex",
+         f"[0:v]{_hold(INTRO_S, 'yuv420p')},fade=t=in:st=0:d=0.3,fade=t=out:st={INTRO_S - 0.35:.2f}:d=0.35[v];"
+         f"anullsrc=r=48000:cl=stereo,atrim=0:{INTRO_S}[a]", "-map", "[v]", "-map", "[a]", *_enc(), "-t", f"{INTRO_S}",
+         str(piece)], stats)
+    pieces.append(piece)
     bw, bh = W // 4, H // 4
     for i, x in enumerate(parts):
-        si, li, d = 1 + i, 1 + len(parts) + i, x["sec"]
+        d = x["sec"]
         lt_end = min(d - 0.4, 7.4)
-        if x["wide"]:  # a 16:9 source (the usual YouTube section): the whole picture, no blurred fill needed
-            fc.append(f"[{si}:v]setpts=PTS-STARTPTS,fps={FPS},trim=duration={d:.3f},scale={W}:{H}:"
-                      f"force_original_aspect_ratio=decrease:force_divisible_by=2,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1[c{i}]")
-        else:  # any other shape: the whole picture on a blurred copy of itself (as render.build_filter "full")
-            fc.append(f"[{si}:v]setpts=PTS-STARTPTS,fps={FPS},trim=duration={d:.3f},split=2[b{i}][f{i}]")
-            fc.append(f"[b{i}]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={bw}:{bh},"
-                      f"boxblur=8:2,eq=brightness=-0.10:saturation=1.15,scale={W}:{H}:flags=fast_bilinear[bg{i}]")
-            fc.append(f"[f{i}]scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2[fg{i}]")
-            fc.append(f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2[c{i}]")
         lx, ly = x["ltxy"]
-        fc.append(f"[{li}:v]{hold(max(1.0, lt_end), 'yuva420p')},fade=t=in:st=0.5:d=0.4:alpha=1,"
-                  f"fade=t=out:st={max(1.0, lt_end - 0.5):.2f}:d=0.5:alpha=1[l{i}]")
-        fc.append(f"[c{i}][l{i}]overlay=x='{lx}-if(lt(t,0.5),60,60-min(1,(t-0.5)/0.4)*60)':y={ly}:eof_action=pass:format=auto,"
-                  f"format=yuv420p,setsar=1,fade=t=in:st=0:d=0.25,fade=t=out:st={d - 0.3:.3f}:d=0.3[v{i + 1}]")
+        fc = []
+        if x["wide"]:  # a 16:9 source (the usual YouTube section): the whole picture, no blurred fill needed
+            fc.append(f"[0:v]setpts=PTS-STARTPTS,fps={FPS},trim=duration={d:.3f},scale={W}:{H}:"
+                      f"force_original_aspect_ratio=decrease:force_divisible_by=2,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1[c]")
+        else:  # any other shape: the whole picture on a blurred copy of itself (as render.build_filter "full")
+            fc.append(f"[0:v]setpts=PTS-STARTPTS,fps={FPS},trim=duration={d:.3f},split=2[b][f]")
+            fc.append(f"[b]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={bw}:{bh},"
+                      f"boxblur=8:2,eq=brightness=-0.10:saturation=1.15,scale={W}:{H}:flags=fast_bilinear[bg]")
+            fc.append(f"[f]scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2[fg]")
+            fc.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[c]")
+        fc.append(f"[1:v]{_hold(max(1.0, lt_end), 'yuva420p')},fade=t=in:st=0.5:d=0.4:alpha=1,"
+                  f"fade=t=out:st={max(1.0, lt_end - 0.5):.2f}:d=0.5:alpha=1[l]")
+        fc.append(f"[c][l]overlay=x='{lx}-if(lt(t,0.5),60,60-min(1,(t-0.5)/0.4)*60)':y={ly}:eof_action=pass:format=auto,"
+                  f"format=yuv420p,setsar=1,fade=t=in:st=0:d=0.25,fade=t=out:st={d - 0.3:.3f}:d=0.3[v]")
+        # the sound first, on its own (loudnorm looks 3 s ahead: done together with the picture, ffmpeg would hold
+        # ~3 s of full-size frames in memory while it waits)
+        wav = work / f"a{i + 1:03d}.wav"
         if x["audio"]:
-            fc.append(f"[{si}:a]asetpts=PTS-STARTPTS,{norm},loudnorm=I=-16:TP=-1.5:LRA=11,{norm},apad,"
-                      f"atrim=0:{d:.3f},asetpts=PTS-STARTPTS,afade=t=in:d=0.2,afade=t=out:st={d - 0.3:.3f}:d=0.3[a{i + 1}]")
+            _ff(["-ss", f"{float(x.get('lead') or 0):.3f}", "-t", f"{d:.3f}", "-i", str(x["path"]), "-vn", "-af",
+                 f"asetpts=PTS-STARTPTS,{norm},loudnorm=I=-16:TP=-1.5:LRA=11,{norm},apad,atrim=0:{d:.3f},"
+                 f"afade=t=in:d=0.2,afade=t=out:st={d - 0.3:.3f}:d=0.3", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                 str(wav)], stats)
         else:
-            fc.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{d:.3f},asetpts=PTS-STARTPTS[a{i + 1}]")
-    k = len(parts) + 1
-    endv = f"[{end_idx}:v]{hold(END_S, 'yuv420p')}"
+            _ff(["-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo", "-t", f"{d:.3f}", "-c:a", "pcm_s16le", str(wav)], stats)
+        piece = work / f"p{i + 1:03d}.mov"
+        _ff(["-threads", str(THREADS), "-ss", f"{float(x.get('lead') or 0):.3f}", "-t", f"{d:.3f}", "-i", str(x["path"]),
+             "-framerate", str(FPS), "-i", x["lt"], "-i", str(wav), "-filter_complex", ";".join(fc), "-map", "[v]",
+             "-map", "2:a", *_enc(), "-t", f"{d:.3f}", str(piece)], stats)
+        wav.unlink(missing_ok=True)
+        pieces.append(piece)
+    # the end card (+ the animated like / subscribe / bell)
+    piece = work / "p999.mov"
+    args = ["-framerate", str(FPS), "-i", str(endp)]
+    endv = f"[0:v]{_hold(END_S, 'yuv420p')}"
     if sticker:
-        from . import subscribe_anim
-
-        sw = subscribe_anim.geometry(150)["canvas"][0]
-        fc.append(f"{endv}[eb]")
-        fc.append(f"[{end_idx + 1}:v]format=yuva420p,setpts=PTS-STARTPTS+0.6/TB[st]")
-        fc.append(f"[eb][st]overlay=x={(W - sw) // 2}:y={ey}:eof_action=pass:format=auto,format=yuv420p,"
-                  f"fade=t=in:st=0:d=0.3,fade=t=out:st={END_S - 0.5:.2f}:d=0.5[v{k}]")
+        args += ["-i", str(sticker)]
+        fc = (f"{endv}[eb];[1:v]format=yuva420p,setpts=PTS-STARTPTS+0.6/TB[st];"
+              f"[eb][st]overlay=x={(W - sw) // 2}:y={ey}:eof_action=pass:format=auto,format=yuv420p,"
+              f"fade=t=in:st=0:d=0.3,fade=t=out:st={END_S - 0.5:.2f}:d=0.5[v]")
     else:
-        fc.append(f"{endv},fade=t=in:st=0:d=0.3,fade=t=out:st={END_S - 0.5:.2f}:d=0.5[v{k}]")
-    fc.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{END_S},asetpts=PTS-STARTPTS[a{k}]")
-    fc.append("".join(f"[v{j}][a{j}]" for j in range(k + 1)) + f"concat=n={k + 1}:v=1:a=1[v][a]")
-    (work / "long.fc.txt").write_text(";\n".join(fc), encoding="utf-8")  # kept for a look when something fails
-    args += ["-filter_complex", ";".join(fc), "-map", "[v]", "-map", "[a]",
-             "-c:v", "libx264", "-preset", PRESET, "-crf", CRF, "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", str(FPS * 2),
-             "-threads", str(THREADS), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(out)]
-    if os.name == "posix" and shutil.which("nice"):
-        args = ["nice", "-n", "15"] + args
-    t0 = time.time()
-    r = subprocess.run(args, capture_output=True, text=True, timeout=3 * 3600)
-    if r.returncode != 0 or not out.exists():
-        err = " | ".join(ln for ln in (r.stderr or "").splitlines() if "rror" in ln or "nvalid" in ln) or (r.stderr or "")
-        raise RuntimeError("ffmpeg: " + err[-600:])
-    m = re.search(r"bench: utime=([\d.]+)s stime=([\d.]+)s", r.stderr or "")  # CPU seconds ffmpeg used (-benchmark)
-    cpu = round(float(m.group(1)) + float(m.group(2)), 1) if m else None
-    starts, t = [], INTRO_S
-    for x in parts:
+        fc = f"{endv},fade=t=in:st=0:d=0.3,fade=t=out:st={END_S - 0.5:.2f}:d=0.5[v]"
+    fc += f";anullsrc=r=48000:cl=stereo,atrim=0:{END_S}[a]"
+    _ff(args + ["-filter_complex", fc, "-map", "[v]", "-map", "[a]", *_enc(), "-t", f"{END_S}", str(piece)], stats)
+    pieces.append(piece)
+    # joined without encoding the picture again; the sound encoded once (AAC)
+    lst = work / "pieces.txt"
+    lst.write_text("".join(f"file '{q.as_posix()}'\n" for q in pieces), encoding="utf-8")
+    _ff(["-f", "concat", "-safe", "0", "-i", str(lst), "-map", "0:v", "-map", "0:a", "-c:v", "copy",
+         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(out)], stats)
+    lens = [_seconds(q) for q in pieces]
+    starts, t = [], lens[0]
+    for ln in lens[1:-1]:
         starts.append(round(t, 2))
-        t += x["sec"]
-    for i, x in enumerate(parts):  # the parts that were really used, with their real lengths (for the chapters)
-        segs_i = next((y for y in segs if y is x or (y.get("path") == x["path"] and y.get("num") == x["num"])), None)
-        if segs_i is not None:
-            segs_i["sec"] = x["sec"]
-    return {"duration": round(t + END_S, 2), "starts": starts, "cpu": cpu, "wall": round(time.time() - t0, 1),
-            "parts": len(parts)}
+        t += ln
+    total = _seconds(out) or (t + lens[-1])
+    for q in pieces + [lst]:
+        q.unlink(missing_ok=True)
+    return {"duration": round(total, 2), "starts": starts, "cpu": round(stats.get("cpu", 0.0), 1) if stats.get("cpu") else None,
+            "peak_mb": round(stats.get("peak_mb", 0.0)) or None, "wall": round(time.time() - t0, 1), "parts": len(parts)}
 
 
 # ---------------------------------------------------------------- the timed job and the card
@@ -1250,16 +1479,17 @@ def _worker_idle() -> bool:
 
 
 def _clean_segs(now: datetime):
-    """Segment files of compilations that are on YouTube (or failed a week ago) are not needed any more."""
+    """Segment files of compilations that are on YouTube, made, or failed a week ago are not needed any more."""
     with SessionLocal() as s:
         for c in compilations(s):
             seg = workdir(c.id) / "seg"
-            if seg.exists() and (c.status == "uploaded" or (c.status == "failed" and (c.created_at or now) < now - timedelta(days=7))):
-                shutil.rmtree(seg, ignore_errors=True)
+            if seg.exists() and (c.status in ("uploaded", "queued", "rendered")
+                                 or (c.status == "failed" and (c.created_at or now) < now - timedelta(days=7))):
+                clean_files(c.id)
 
 
 def _check_fetching(now: datetime):
-    """Compilations waiting for the helper PC: once nothing is wanted any more, or after FETCH_MAX, they are made."""
+    """Compilations waiting for the helper PC: once nothing is wanted any more, or after FETCH_MAX, they go on."""
     with SessionLocal() as s:
         todo = []
         for c in s.query(Clip).filter(Clip.status == "fetching").all():
@@ -1281,20 +1511,32 @@ def _check_fetching(now: datetime):
 
 
 def long_due(now: datetime | None = None) -> dict:
-    """Timed job (every 30 min, per account, when the Super Admin switch is on)."""
+    """Timed job (every 30 min, per account, while the Super Admin switch is on)."""
     now = now or utcnow()
+    cfg = settings()
+    if not cfg["on"]:
+        cancel_waiting("Cancelled: long videos were switched off.")
+        return {"off": True}
     try:
         _check_fetching(now)
         _clean_segs(now)
     except Exception:  # noqa: BLE001
         log.exception("long video: housekeeping")
-    cfg = settings()
-    if not cfg["on"]:
-        return {"off": True}
+    with SessionLocal() as s:
+        drafts = [c for c in s.query(Clip).filter(Clip.status == "draft", Clip.autoqueue.is_(True)).order_by(Clip.publish_at)
+                  if is_long(c)]
+        urgent = [c.id for c in drafts if c.publish_at and c.publish_at - now < URGENT]
+        waiting = [c.id for c in drafts]
+    if urgent:  # its publish time is close: made now, whatever the hour
+        _submit(urgent[0])
+        return {"started": urgent[0], "why": "urgent"}
     if not quiet(now):
         return {"wait": "not a quiet hour"}
     if not _worker_idle():
         return {"wait": "the render worker is busy"}
+    if waiting:  # one at a time, earliest publish time first
+        _submit(waiting[0])
+        return {"started": waiting[0]}
     st = _load(STATE_KEY)
     with SessionLocal() as s:
         dests = [d.id for d in s.query(Destination).filter(Destination.paused.isnot(True)).order_by(Destination.id)]
@@ -1318,7 +1560,8 @@ due = long_due  # (the timed job's name in scheduler.JOB_STATE is "long_due")
 
 
 def make_now(dest_id: int | None = None) -> dict:
-    """ "Make one now": the next free publish day of the account's plan (up to two weeks ahead), made at once."""
+    """ "Make one now": the next free publish day of the account's plan (up to two weeks ahead). It is planned at once
+    and made at the next quiet hour (at once when its publish time is less than 12 h away)."""
     cfg = settings()
     now = utcnow()
     with SessionLocal() as s:
@@ -1327,14 +1570,26 @@ def make_now(dest_id: int | None = None) -> dict:
         d = s.get(Destination, dest_id) if dest_id else main_destination(s)
         if d is None:
             return {"skipped": "Connect a YouTube channel first."}
-        busy = [c for c in compilations(s, d.id) if c.status in ("rendering", "fetching")]
+        busy = [c for c in compilations(s, d.id) if c.status in ("rendering", "fetching") or
+                (c.status == "draft" and c.autoqueue)]
         if busy:
-            return {"skipped": f"A long video is being made already (#{busy[0].id})."}
-        t = next_target(s, d.id, cfg, now, NOW_AHEAD)
+            return {"skipped": f"A long video is already waiting to be made (#{busy[0].id})."}
+        t = next_target(s, d.id, cfg, now, NOW_AHEAD, include_failed=False)
         did = d.id
     if t is None:
         return {"skipped": "Every long-video day of the next two weeks already has one."}
     return make(did, t, cfg, "now")
+
+
+def _good_count(s, did: int, now: datetime) -> tuple[int, dict]:
+    """How many good clips a channel has now (cached STATUS_TTL: the card must not run the whole check on every load)."""
+    key = (_tid(), did)
+    hit = _status_cache.get(key)
+    if hit and time.time() - hit[0] < STATUS_TTL:
+        return hit[1], hit[2]
+    good, left = candidates(s, did, now)
+    _status_cache[key] = (time.time(), len(good), left)
+    return len(good), left
 
 
 def status() -> dict:
@@ -1347,16 +1602,16 @@ def status() -> dict:
             mine = compilations(s, d.id)
             last = mine[-1] if mine else None
             nxt = next_target(s, d.id, cfg, now, NOW_AHEAD)
-            good, left = candidates(s, d.id, now)
-            row = {"id": d.id, "name": d.name, "good": len(good), "need": MIN_CLIPS,
+            good, left = _good_count(s, d.id, now)
+            row = {"id": d.id, "name": d.name, "good": good, "need": MIN_CLIPS,
                    "next_due": _iso(nxt), "state": st.get(str(d.id)) or {}}
             if last is not None:
                 row["last"] = {"id": last.id, "title": last.title, "status": last.status, "publish_at": _iso(last.publish_at),
                                "made": (last.kw or {}).get("long", {}).get("built"), "error": last.error,
                                "youtube_id": last.youtube_id,
                                "minutes": round(((last.kw or {}).get("long", {}).get("duration") or 0) / 60, 1)}
-            if len(good) < MIN_CLIPS:
-                row["why"] = f"only {len(good)} good clips (at least {MIN_CLIPS} needed)" + (
+            if good < MIN_CLIPS:
+                row["why"] = f"only {good} good clips (at least {MIN_CLIPS} needed)" + (
                     ". Left out: " + ", ".join(f"{v} {k}" for k, v in sorted(left.items(), key=lambda kv: -kv[1])[:3]) if left else "")
             out["channels"].append(row)
     return out
