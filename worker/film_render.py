@@ -46,6 +46,8 @@ def make(project: pathlib.Path, size: str):
     w, h = map(int, size.lower().split("x"))
     doc = Doc(project)
     film = load_scene(project).build_film(doc)
+    if os.environ.get("FILM_FAST") == "1":
+        film.look["glow"] = 0  # the glow pass (a blur of every frame) is the first thing a slow PC drops
 
     class Lean(Renderer):
         def frame(self, n):  # the engine's frame(), with at most MAX_BLUR sub-frames (a slow PC renders it in time)
@@ -130,8 +132,11 @@ def composite(frame, cap, y0, t):
 
 
 def worker(args):
+    global MAX_BLUR
     project, size, f0, f1, out, crf, ffmpeg, style = args
     project = pathlib.Path(project)
+    if os.environ.get("FILM_FAST") == "1":
+        MAX_BLUR = 2
     film, r, doc = make(project, size)
     cap, y0 = caption_layer(style, r.W, r.H, doc.timing, str(project / "fonts"))
     ff = subprocess.Popen([ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{r.W}x{r.H}",
@@ -163,7 +168,12 @@ def main():
     ap.add_argument("--captions", default="short", choices=["short", "highlighter", "clean", "redbar", "none"])
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--crf", type=int, default=20)
+    ap.add_argument("--fast", action="store_true", help="a slow PC: no glow pass, at most 2 motion-blur sub-frames")
     a = ap.parse_args()
+    if a.fast:
+        global MAX_BLUR
+        MAX_BLUR = 2
+        os.environ["FILM_FAST"] = "1"  # (the pool's worker processes read it)
     proj = pathlib.Path(a.project).resolve()
     if a.cues:
         from engine import Doc

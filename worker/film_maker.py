@@ -27,7 +27,9 @@ SCRIPTS = VENDOR / "scripts"
 TEMPLATE = pathlib.Path(__file__).with_name("film_scene_template.py")
 RENDER = pathlib.Path(__file__).with_name("film_render.py")
 FONTS = ROOT / "fonts"
-HIDE = {"creationflags": 0x08000000 | 0x00004000} if os.name == "nt" else {}  # no window, below-normal priority
+# no window; below-normal priority (the PC stays usable) unless CLIPSTUDIO_FILM_PRIORITY=normal
+HIDE = ({"creationflags": 0x08000000 | (0 if os.environ.get("CLIPSTUDIO_FILM_PRIORITY") == "normal" else 0x00004000)}
+        if os.name == "nt" else {})
 MAX_IMAGE = 15 * 1024 * 1024
 BAD_TITLE = re.compile(r"(?i)\b(logo|map|flag|coat of arms|diagram|icon|signature|menu|poster|stamp|chart|graph|text|"
                        r"sign|label|packet|package|advert|screenshot|drawing|cartoon|clipart|svg)\b")
@@ -399,7 +401,8 @@ def render_size(fmt: str) -> str:
 
 
 def _render_cmd(proj: pathlib.Path, ffmpeg: str, *extra) -> list:
-    return [sys.executable, str(RENDER), "--project", str(proj), "--ffmpeg", ffmpeg, *extra]
+    fast = ["--fast"] if "--render-size" in extra and extra[list(extra).index("--render-size") + 1] !=         extra[list(extra).index("--size") + 1] else []
+    return [sys.executable, str(RENDER), "--project", str(proj), "--ffmpeg", ffmpeg, *extra, *fast]
 
 
 def _run(cmd, timeout, env=None):
