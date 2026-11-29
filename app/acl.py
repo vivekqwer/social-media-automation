@@ -85,6 +85,7 @@ PERMS = [
     ("clips.voice", "clips", "Voice-over (make or upload)", True),
     ("clips.reminder", "clips", "Like, share & subscribe reminder on their videos", True),
     ("clips.subscribe_anim", "clips", "Animated like + subscribe + bell at the top of their videos", True),
+    ("clips.hook_open", "clips", "Strong first second: Shorts open with their best moment + big words (waiting clips re-made)", True),
     ("clips.pc_folder", "clips", "Videos from a folder on their PC (Clips → From my PC)", True),
     ("clips.quality", "clips", "Quality check (clips without real content never go to YouTube)", True),
     ("titles.hook", "clips", "Hook titles (short curiosity titles instead of “video title | Best Moment”)", True),
@@ -390,6 +391,9 @@ ROUTES = [
     ("GET", "/api/settings/subscribe-anim/preview.png", SIGNED, None),
     ("POST", "/api/settings/subscribe-anim", "clips.subscribe_anim", "Changed the like & subscribe animation"),  # clips.edit inside
     ("POST", "/api/subscribe-anim/remake", "clips.subscribe_anim", "Re-made waiting clips with the like & subscribe animation"),  # clips.rerender inside
+    ("GET", "/api/hook-open", SIGNED, None),
+    ("GET", "/api/hook-open/preview.jpg", SIGNED, None),
+    ("POST", "/api/hook-open/remake", "clips.hook_open", "Re-made waiting clips with the strong first second"),  # clips.rerender inside
     # long videos (app/longvideo.py): the weekly 16:9 compilation
     ("GET", "/api/settings/long-video", SIGNED, None),
     ("POST", "/api/settings/long-video", "videos.long", "Changed long videos"),

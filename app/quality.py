@@ -61,6 +61,7 @@ FPS = 2.0  # small grey pictures per second of video
 SIDE = 160  # their size (square; the shape does not matter for these measures)
 MAX_FRAMES = 240  # a long video is sampled more thinly
 SKIP_START = 1.0  # the first second of a finished Short shows the thumbnail (render.apply_short_cover) and fades in
+# (with the strong first second, app/hookopen.py, the whole opening in front of the clip is skipped: Clip.hook_len)
 
 PROMO = re.compile(r"\b(subscrib\w*|like and subscribe|smash (?:that|the) like|hit the bell|bell icon|notification bell|"
                    r"sponsor\w*|patreon|link in (?:the )?(?:description|bio)|links? below|discount code|promo code|use code|"
@@ -160,8 +161,9 @@ def probe(path: str) -> dict:
             "audio": bool(re.search(r"Stream #\S+.*: Audio:", err))}
 
 
-def measure(path: str) -> dict:
-    """Picture and sound measures of one video file. One ffmpeg run (plus a quick look at its streams)."""
+def measure(path: str, skip: float | None = None) -> dict:
+    """Picture and sound measures of one video file. One ffmpeg run (plus a quick look at its streams).
+    skip: seconds at the start that are not the clip itself (the Short's opening, app/hookopen.py)."""
     import numpy as np
 
     t0 = time.time()
@@ -169,7 +171,7 @@ def measure(path: str) -> dict:
     dur = info["duration"]
     if not info["video"]:
         raise ValueError("the file has no picture")
-    skip = SKIP_START if dur > 6 else 0.0
+    skip = (SKIP_START if dur > 6 else 0.0) if skip is None else max(0.0, min(float(skip), dur - 6.0))
     span = max(dur - skip - 0.4, 0.5)  # the last moment fades out
     fps = min(FPS, MAX_FRAMES / span)
     # the decoder skips what these measures do not need (frames nothing refers to, the de-blocking filter): about half
@@ -412,7 +414,10 @@ def score(s, c: Clip, p: Project | None = None) -> dict:
     if not c.output_path or q["sig"] is None:
         return {**q, "score": None, "reasons": [], "error": "the video is not on the server (it may be saved on the PC)"}
     try:
-        m = measure(c.output_path)
+        from .hookopen import shift
+
+        lead = shift(c)  # the opening in front of the clip (a repeat of its own best moment): not measured
+        m = measure(c.output_path, max(SKIP_START, lead + 0.1)) if lead > 0 else measure(c.output_path)
     except Exception as e:  # noqa: BLE001
         log.warning("quality check of clip %s: %s", c.id, str(e)[:200])
         return {**q, "score": None, "reasons": [], "error": f"could not be checked: {str(e)[:150]}"}

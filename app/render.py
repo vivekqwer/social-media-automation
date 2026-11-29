@@ -32,7 +32,7 @@ def _ass_time(t: float) -> str:
 
 
 def build_ass(cues: list, style: dict, W: int, H: int, path: Path, overlays: list | None = None, credit: str = "",
-              banner: dict | None = None, cta: dict | None = None):
+              banner: dict | None = None, cta: dict | None = None, extra: list | None = None):
     size = {"S": 0.034, "M": 0.044, "L": 0.056}.get((style or {}).get("size"), 0.044)
     fs = int(H * size)
     m = COLOR_RE.match((style or {}).get("color") or "#ffffff")
@@ -84,6 +84,7 @@ def build_ass(cues: list, style: dict, W: int, H: int, path: Path, overlays: lis
         from .reminder import ass_events
 
         lines += ass_events(cta)
+    lines += list(extra or [])  # ready-made events (the big words of the Short's opening: app/hookopen.py)
     path.write_text(chr(10).join(lines) + chr(10), encoding="utf-8")
 
 
@@ -145,7 +146,10 @@ def layout(clip: Clip, W: int, H: int, src_size: tuple | None) -> str:
 
 def build_filter(clip: Clip, W: int, H: int, dur: float, workdir: Path, has_voice: bool, has_audio: bool = True,
                  credit: str = "", subject: float | None = None, src_size: tuple | None = None,
-                 voice_dur: float = 0.0, banner: dict | None = None, cta: dict | None = None) -> str:
+                 voice_dur: float = 0.0, banner: dict | None = None, cta: dict | None = None,
+                 ass_name: str = "captions.ass", extra_ass: list | None = None, punch: str | None = None) -> str:
+    """ass_name / extra_ass / punch: the Short's opening (app/hookopen.py) uses its own subtitle file with its big
+    words, and a quick zoom on the picture (under the title band, which stays still)."""
     mode = layout(clip, W, H, src_size)
     sx = f"max(0,min(iw-ow,{subject}*iw-ow/2))" if subject is not None else "(iw-ow)/2"
     if mode == "pad":
@@ -161,8 +165,11 @@ def build_filter(clip: Clip, W: int, H: int, dur: float, workdir: Path, has_voic
                 f"[bgs]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=6:2,"
                 f"scale={W}:{H},eq=brightness=-0.12:saturation=1.1[bg];"
                 f"[fgs]{fg}scale={W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[base];")
+    if punch:  # the zoom of the Short's opening: on the picture only
+        head += f"[base]{punch}[basez];"
+    pic = "basez" if punch else "base"
     if banner:  # the band (dark fade + face badge) lies over the picture for the whole clip; input number banner["idx"]
-        head += f"[base][{banner['idx']}:v]overlay=0:{banner['y']}:format=auto[base2];"
+        head += f"[{pic}][{banner['idx']}:v]overlay=0:{banner['y']}:format=auto[base2];"
     chain = ["setsar=1"]
     fx = clip.effects or []
     if "punch_in" in fx:
@@ -190,11 +197,11 @@ def build_filter(clip: Clip, W: int, H: int, dur: float, workdir: Path, has_voic
             chain.append(_drawtext(i, o, W, workdir))
     st = clip.caption_style or {}
     cues = clip.captions if (st.get("on") and clip.captions) else []
-    if cues or ass_ovs or credit or (banner and banner.get("lines")) or cta:
-        build_ass(cues, st, W, H, workdir / "captions.ass", ass_ovs, credit, banner, cta)
-        chain.append(f"ass=captions.ass:fontsdir='{_esc(FONTS_DIR)}'")
+    if cues or ass_ovs or credit or (banner and banner.get("lines")) or cta or extra_ass:
+        build_ass(cues, st, W, H, workdir / ass_name, ass_ovs, credit, banner, cta, extra_ass)
+        chain.append(f"ass={ass_name}:fontsdir='{_esc(FONTS_DIR)}'")
     vol = max(0.0, min(3.0, float(clip.orig_volume if clip.orig_volume is not None else 1.0)))
-    fc = head + f"[{'base2' if banner else 'base'}]{','.join(chain)}[v];"
+    fc = head + f"[{'base2' if banner else pic}]{','.join(chain)}[v];"
     same = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"  # both tracks in one format before mixing
     if has_audio:
         fc += f"[0:a]volume={vol},{same},apad[a0];"  # pad: a short source audio track must not cut the clip short
@@ -324,15 +331,23 @@ COVER_SECONDS = 0.7
 
 def apply_short_cover(clip: Clip) -> bool:
     """Shorts: YouTube picks the Short's cover from the video itself, so show the thumbnail for the first
-    0.7 s (fading into the video; sound and length unchanged). Rebuilt from body.mp4 each time."""
+    0.7 s (fading into the video; sound and length unchanged). Rebuilt from body.mp4 each time.
+    With the strong first second (app/hookopen.py, switch "clips.hook_open") the Short instead opens with ~1.5 s of
+    its most exciting moment and big words (the thumbnail only for the first 0.2 s), then plays from its normal start."""
     workdir = DATA_DIR / "clips" / str(clip.id)
     body, thumb = workdir / "body.mp4", Path(clip.thumb_path or "")
     if not body.exists():
         return False
-    from . import subscribe_anim  # the animated like + subscribe + bell at the top, burned in here (body.mp4 stays clean)
+    from . import hookopen, subscribe_anim  # the like + subscribe + bell sticker is burned in here (body.mp4 stays clean)
 
     stk = subscribe_anim.plan_for(clip, body)  # None = not on this clip
     clip.sub_anim_v = 0 if stk is None else -1  # what out.mp4 carries (the version once it is burned in)
+    hk = hookopen.prepare(clip, body)  # None = no opening (clip.hook_v says why: 0 = not on this clip, -1 = failed)
+    if hk is not None:
+        if _hook_cover(clip, workdir, thumb, stk, hk):
+            return True
+        clip.hook_v, clip.hook_len = -1, 0.0  # it could not be joined: the Short as before (noted)
+        clip.sub_anim_v = 0 if stk is None else -1
     if clip.aspect != "9:16" or clip.short_cover is False or not clip.thumb_path or not thumb.exists():
         if stk and subscribe_anim.burn(workdir, "body.mp4", stk):
             clip.sub_anim_v = subscribe_anim.VERSION
@@ -362,6 +377,60 @@ def apply_short_cover(clip: Clip) -> bool:
         return False
     (workdir / "out.tmp.mp4").replace(workdir / "out.mp4")
     return True
+
+
+def _hook_cover(clip: Clip, workdir: Path, thumb: Path, stk: dict | None, hk: dict) -> bool:
+    """out.mp4 = the opening (hook.mp4: the thumbnail for its first 0.2 s, then the clip's best moment with big words)
+    + body.mp4; the like & subscribe sticker moves later by the opening's length. False = it did not work (noted)."""
+    from . import hookopen, subscribe_anim
+
+    n = float(hk["len"])
+    W, H = subscribe_anim.video_wh(workdir / "body.mp4") or DIMS["9:16"]
+    same = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    fc = (f"[0:v]setsar=1,format=yuv420p[hv];[1:v]setsar=1,format=yuv420p[bv];[0:a]{same}[ha];[1:a]{same}[ba];"
+          f"[hv][ha][bv][ba]concat=n=2:v=1:a=1[vcat][a];")
+    args, cur, nxt = ["-i", "hook.mp4", "-i", "body.mp4"], "[vcat]", 2
+    cover = float(hk.get("cover") or 0)
+    if cover > 0 and thumb.exists():  # the very first frames: the thumbnail (the Short's cover), then movement at once
+        args += ["-loop", "1", "-t", f"{cover:.2f}", "-i", str(thumb)]
+        fc += (f"[2:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,format=yuv420p[c];"
+               f"[vcat][c]overlay=0:0:eof_action=pass:enable='lt(t,{cover:.3f})'[vc];")
+        cur, nxt = "[vc]", 3
+    for with_stk in ([True] if stk else []) + [False]:
+        sargs, vfc = [], fc + f"{cur}null[v]"
+        if with_stk:
+            try:
+                later = {**stk, "times": [round(float(t) + n, 2) for t in stk["times"]]}
+                sargs, part, lab = subscribe_anim.ffmpeg_parts(later, nxt, cur)
+                vfc = fc + subscribe_anim._final(part, lab)
+            except Exception as e:  # noqa: BLE001
+                _note("Putting the like & subscribe animation on a video", e)
+                continue
+        r = subprocess.run([ffmpeg_bin(), "-y", *args, *sargs, "-filter_complex", vfc, "-map", "[v]", "-map", "[a]",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "out.tmp.mp4"],
+                           cwd=workdir, capture_output=True, text=True)
+        if r.returncode == 0 and (workdir / "out.tmp.mp4").exists():
+            (workdir / "out.tmp.mp4").replace(workdir / "out.mp4")
+            clip.sub_anim_v = subscribe_anim.VERSION if with_stk else (0 if stk is None else -1)
+            clip.hook_v, clip.hook_len = hookopen.VERSION, n
+            return True
+        (workdir / "out.tmp.mp4").unlink(missing_ok=True)
+        _note("Putting the like & subscribe animation on a video" if with_stk else "Making the strong first second of a Short",
+              RuntimeError("ffmpeg: " + r.stderr[-300:]))
+    return False
+
+
+def _keeps_thumb(clip: Clip) -> bool:
+    """A waiting clip made again only for the new look (subscribe_anim's re-make job, full render): its thumbnail stays."""
+    if not clip.thumb_path or not Path(clip.thumb_path).exists():
+        return False
+    try:
+        from .subscribe_anim import _rstate
+
+        return str(clip.id) in (_rstate().get("pending") or {})
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def run_render(clip_id: int):
@@ -401,7 +470,7 @@ def run_render(clip_id: int):
         try:
             clip.output_path = extra["output_path"] = str(render_clip(project, clip))  # the thumbnail needs it
             final = "queued" if (clip.autoqueue and clip.title and clip.description) else "rendered"
-            if not clip.thumb_custom:
+            if not clip.thumb_custom and not _keeps_thumb(clip):
                 try:
                     from .thumbs import make_thumbnail
 
@@ -411,6 +480,7 @@ def run_render(clip_id: int):
                     extra["thumb_note"] = f"Thumbnail could not be made: {str(te)[:150]}"
             apply_short_cover(clip)
             extra["sub_anim_v"] = clip.sub_anim_v  # what the finished video carries (subscribe_anim.py)
+            extra["hook_v"], extra["hook_len"] = clip.hook_v, clip.hook_len  # ... and its opening (hookopen.py)
         except Exception as e:  # noqa: BLE001
             if (is_bot_block(e) or isinstance(e, NeedsHelper)) and workers.any_recent("reel" if isinstance(e, NeedsHelper) else "source"):
                 final = "fetching"  # the helper PC downloads the section, then we render

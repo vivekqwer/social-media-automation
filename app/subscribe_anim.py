@@ -27,6 +27,10 @@ at a time (remake_tick, a timed job): the sticker is laid over the finished vide
 still there), so title, thumbnail, publish time, credit, face, reminder and everything else stay exactly the same,
 and no download or helper PC is needed. Only a clip without any video file on the server is rendered again through
 the normal path (run_render: a missing source goes to the helper PC as always).
+
+The same job is the ONE "new look" re-make of waiting clips: it also gives them the strong first second
+(app/hookopen.py: the clip's best moment + big words in front of it). A clip needing either gets both in one pass
+(render.apply_short_cover from body.mp4); a clip that needs the opening but has no body.mp4 goes through run_render.
 """
 import functools
 import json
@@ -675,6 +679,7 @@ SECONDS_EACH = 25  # about how long laying it over one finished Short takes on t
 SECONDS_FULL = 150  # a clip without any video file: a full render (download + render)
 TICK_SECONDS = 120  # remake_tick's interval: the next clip starts at once when the worker is free, else on the next tick
 SOON = timedelta(minutes=10)  # a clip going public (or, without a file, going to YouTube) sooner than this is left alone
+FULL_MARGIN = timedelta(hours=24)  # a clip that needs a full render for the opening and goes public sooner: left as it is
 PENDING_MAX = timedelta(hours=30)  # a full render that never ends (helper never came): given up, counted as failed
 _state_lock = threading.RLock()  # every read-change-write of the state below (one server process)
 
@@ -720,7 +725,25 @@ def _files(clip) -> tuple:
     return d, (d / "body.mp4") if (d / "body.mp4").exists() else None, out if out.exists() else None
 
 
+def _any_on() -> bool:
+    """The re-make job runs while the sticker or the strong first second (app/hookopen.py) is on for this account."""
+    from . import acl, hookopen
+
+    return bool(acl.feature("clips.subscribe_anim") and settings()["on"]) or hookopen.on()
+
+
 def _needs(clip, cfg: dict, rcfg: dict | None = None) -> bool:
+    """A waiting clip whose finished video lacks the current look: the sticker, or the strong first second."""
+    if clip.youtube_id or clip.pc_item_id or clip.status not in WAITING:
+        return False
+    if _needs_sticker(clip, cfg, rcfg):
+        return True
+    from . import hookopen
+
+    return hookopen.needs(clip)
+
+
+def _needs_sticker(clip, cfg: dict, rcfg: dict | None = None) -> bool:
     """A waiting clip whose finished video does not carry the current sticker, and would get one if made now."""
     v = getattr(clip, "sub_anim_v", None)
     if v is not None and (v < 0 or v >= VERSION):
@@ -744,11 +767,16 @@ def _needs(clip, cfg: dict, rcfg: dict | None = None) -> bool:
 
 
 def busy_windows(clip, dur: float | None = None, pad: float = 0.15) -> list:
-    """[(start, end) seconds] where the FINISHED video (out.mp4) of this clip shows the sticker; [] when it has none.
-    For picking thumbnail frames from out.mp4 (body.mp4 never has it)."""
+    """[(start, end) seconds] where the FINISHED video (out.mp4) of this clip shows the sticker, and its opening teaser
+    (app/hookopen.py: the clip's best moment with big words, in front of the clip); [] when it has neither.
+    For picking thumbnail frames from out.mp4 (body.mp4 never has them)."""
+    from .hookopen import shift
+
+    lead = shift(clip)  # the opening in front of the clip: the sticker comes that much later
+    out = [(0.0, lead + 0.3)] if lead > 0 else []
     v = getattr(clip, "sub_anim_v", None)
     if v is None or v <= 0:
-        return []
+        return out
     dur = float(dur if dur is not None else (clip.end or 0) - (clip.start or 0))
     try:
         from .render import DIMS
@@ -758,7 +786,7 @@ def busy_windows(clip, dur: float | None = None, pad: float = 0.15) -> list:
         cta = rplan(clip, W, H, dur)
     except Exception:  # noqa: BLE001
         cta = None
-    return [(max(0.0, t - pad), t + DUR + pad) for t in _windows(dur, cta)]
+    return out + [(max(0.0, lead + t - pad), lead + t + DUR + pad) for t in _windows(dur, cta)]
 
 
 def waiting(s=None) -> list:
@@ -782,18 +810,21 @@ def status() -> dict:
     """For the dashboard: how many waiting clips still need it, and about how long making them takes."""
     from . import acl
 
+    from . import hookopen
+
     st = _rstate()
-    cfg = settings()
-    on = cfg["on"] and acl.feature("clips.subscribe_anim")
+    on = _any_on()
     rows = waiting() if on else []
-    full = sum(1 for c in rows if not (_files(c)[1] or _files(c)[2]))
+    hook = [hookopen.needs(c) for c in rows]
+    # a clip without body.mp4 is rendered in full (download / helper PC); so is one that needs the opening without it
+    full = sum(1 for c, h in zip(rows, hook) if not (_files(c)[1] or (_files(c)[2] and not h)))
     # one at a time; the next starts as soon as the render worker is free (new clips always go first). When the worker
     # is busy all the time, only the 2-minute tick starts one: minutes_if_busy
-    secs = (len(rows) - full) * SECONDS_EACH + full * SECONDS_FULL
+    secs = (len(rows) - full) * SECONDS_EACH + full * SECONDS_FULL + sum(hook) * hookopen.SECONDS_EXTRA
     return {"on": on, "waiting": len(rows), "need_full_render": full, "minutes": int(math.ceil(secs / 60)) if rows else 0,
             "minutes_if_busy": int(math.ceil(len(rows) * max(SECONDS_EACH, TICK_SECONDS) / 60)) if rows else 0,
             "done": st["done"], "failed": st["failed"], "stopped": st["stopped"], "full_render_waiting": len(st["pending"]),
-            "version": VERSION}
+            "version": VERSION, "hook_waiting": sum(hook)}
 
 
 def restart() -> dict:
@@ -805,6 +836,8 @@ def restart() -> dict:
     with SessionLocal() as s:
         s.execute(update(Clip).where(Clip.sub_anim_v == -1, Clip.status.in_(WAITING), Clip.youtube_id.is_(None))
                   .values(sub_anim_v=None))
+        s.execute(update(Clip).where(Clip.hook_v == -1, Clip.status.in_(WAITING), Clip.youtube_id.is_(None))
+                  .values(hook_v=None))  # the strong first second (hookopen.py) is tried again too
         s.commit()
     _rmod(lambda st: st.update(stopped=None, row=0))
     _start_next()
@@ -832,7 +865,7 @@ def _tell(text: str):
     try:
         from .alerts import note
 
-        note("Adding the like & subscribe animation to waiting clips", RuntimeError(text))
+        note("Re-making waiting clips with the new look (like & subscribe animation, strong first second)", RuntimeError(text))
     except Exception:  # noqa: BLE001
         pass
 
@@ -873,6 +906,7 @@ def _worker_idle(skip: tuple | None = None) -> bool:
 
 def _pick():
     """The next clip to re-make (earliest publish time first), or None."""
+    from . import hookopen
     from .db import utcnow
 
     now = utcnow()
@@ -883,15 +917,17 @@ def _pick():
         d, body, out = _files(c)
         if not (body or out) and c.status == "queued" and c.publish_at and c.publish_at - lead < now + SOON:
             continue  # no file and its upload is due: a full render now would make it late
+        if not body and out and c.publish_at and c.publish_at < now + FULL_MARGIN and hookopen.needs(c):
+            continue  # only a full render can give it the opening, and it goes public soon: it keeps its video
         return c.id
     return None
 
 
 def _start_next(skip: tuple | None = None):
     """Hand the next waiting clip to the render worker if it is free. Returns its id or None."""
-    from . import acl, jobs
+    from . import jobs
 
-    if not acl.feature("clips.subscribe_anim") or not settings()["on"]:
+    if not _any_on():
         return None
     st = _rstate()
     if st["stopped"] or st["active"] or not _worker_idle(skip):
@@ -905,9 +941,9 @@ def _start_next(skip: tuple | None = None):
 def remake_tick():
     """Timed job (every 2 minutes, per account): give ONE waiting clip the sticker when the render worker is free.
     Each re-make starts the next one itself while the worker stays free, so this tick is only the fallback."""
-    from . import acl, jobs, tenant
+    from . import jobs, tenant
 
-    if not acl.feature("clips.subscribe_anim") or not settings()["on"]:
+    if not _any_on():
         return None
     if _rstate()["active"] and not jobs.queued("remake_one", tenant.current()):
         recover_remakes()  # a re-make that died without giving its clip back
@@ -941,6 +977,9 @@ def _remake(cid: int) -> str:
         c = s.get(Clip, cid)
         if c is None or not _needs(c, settings()):
             return "skip"
+        from . import hookopen
+
+        hook = hookopen.needs(c)  # the strong first second is missing too (or only that); asked while still waiting
         was, aq, out_path = c.status, c.autoqueue, c.output_path
         _rmod(lambda st: st["active"].__setitem__(str(cid), {"was": was, "aq": aq, "out": out_path}))
         res = s.execute(update(Clip).where(Clip.id == cid, Clip.status == was, Clip.youtube_id.is_(None))
@@ -953,22 +992,24 @@ def _remake(cid: int) -> str:
         d, body, out = _files(c)
         result = "fail"
         try:
-            if body is not None:  # the clean video is still here: rebuild the finished one (Short cover + sticker)
+            if body is not None:  # the clean video is still here: rebuild the finished one (opening + cover + sticker)
                 from .render import apply_short_cover
 
                 apply_short_cover(c)
-                result = "fail" if c.sub_anim_v == -1 else "ok"
-            elif out is not None and c.sub_anim_v in (None, 0):  # only the finished video, no sticker in it yet
+                result = "fail" if c.sub_anim_v == -1 or (hook and c.hook_v == -1) else "ok"
+            elif out is not None and not hook and c.sub_anim_v in (None, 0):  # only the finished video, no sticker yet
                 p = plan_for(c, out)
                 if p is None:
                     c.sub_anim_v, result = 0, "ok"
                 elif burn(out.parent, out.name, p, out.name):
                     c.sub_anim_v, result = VERSION, "ok"
-            elif out is None:  # no video file at all on the server: the normal render (a missing source -> helper PC)
+            elif out is None or hook:  # no clean video on the server: the normal render (a missing source -> helper PC)
                 s.execute(update(Clip).where(Clip.id == cid).values(status="draft"))
                 s.commit()
+                old = str(out) if out is not None else None  # the finished video it has now: given back if this fails
                 _rmod(lambda st: (st["active"].pop(str(cid), None),
-                                  st["pending"].__setitem__(str(cid), {"aq": aq, "was": was, "at": utcnow().isoformat()})))
+                                  st["pending"].__setitem__(str(cid), {"aq": aq, "was": was, "at": utcnow().isoformat(),
+                                                                       "out": old, "path": out_path})))
                 from .render import run_render
 
                 try:
@@ -985,7 +1026,10 @@ def _remake(cid: int) -> str:
             _note("Putting the like & subscribe animation on a waiting clip", e)
             result = "fail"
         vals = {"status": was, "autoqueue": aq, "output_path": out_path,
-                "sub_anim_v": c.sub_anim_v if result == "ok" else -1}
+                "sub_anim_v": c.sub_anim_v if result == "ok" or (hook and c.hook_v == -1 and (c.sub_anim_v or 0) >= 0
+                                                          and c.sub_anim_v is not None) else -1}
+        if body is not None:  # what apply_short_cover put in front of the clip (or that it failed)
+            vals.update(hook_v=-1 if hook and c.hook_v in (None, -1) else c.hook_v, hook_len=c.hook_len or 0.0)
         s.execute(update(Clip).where(Clip.id == cid, Clip.status == "rendering").values(**vals))
         s.commit()
     _rmod(lambda st: (st["active"].pop(str(cid), None), _count(st, result == "ok", cid)))
@@ -1013,11 +1057,19 @@ def _follow(st: dict) -> bool:
             if c.status in ("rendering", "draft", "fetching") and utcnow() - since < PENDING_MAX:
                 busy = busy or c.status == "rendering"
                 continue  # still being made (the helper PC may be fetching its video)
-            ok = c.status in WAITING and c.sub_anim_v is not None and c.sub_anim_v >= 0
+            ok = (c.status in WAITING and c.sub_anim_v is not None and c.sub_anim_v >= 0
+                  and (c.hook_v is None or c.hook_v >= 0))
+            old = info.get("out")
             if c.status in WAITING:
                 s.execute(update(Clip).where(Clip.id == c.id).values(autoqueue=info.get("aq")))
+            elif old and Path(old).exists() and c.status in ("failed", "draft", "fetching"):
+                # made again only for the new look, and that failed (source gone, helper never came): the clip keeps
+                # the finished video it had and waits for its upload as before — never left failed
+                s.execute(update(Clip).where(Clip.id == c.id, Clip.status == c.status)
+                          .values(status=info.get("was") or "queued", output_path=info.get("path") or old, error=None,
+                                  autoqueue=info.get("aq"), hook_v=-1, fetch_since=None))
             elif not ok:
-                s.execute(update(Clip).where(Clip.id == c.id).values(sub_anim_v=-1))
+                s.execute(update(Clip).where(Clip.id == c.id).values(sub_anim_v=-1, hook_v=-1))
             s.commit()
         st["pending"].pop(key, None)
         _count(st, ok, int(key))
