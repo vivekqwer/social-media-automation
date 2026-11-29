@@ -372,6 +372,30 @@ def plan(fmt: str, target: datetime | None, by: str = "timed", cfg: dict | None 
             "structure": structure, "ask": ask}
 
 
+def give_back(s, c) -> None:
+    """A film lost its day (not made in time, failed, cancelled, discarded): the Short that moved to make room for it
+    goes back to its own time, when it is still waiting exactly where the film put it."""
+    mv = (c.kw.get("film") or {}).get("moved") if isinstance(c.kw, dict) else None
+    if not mv or not mv.get("cid"):
+        return
+    m = s.get(Clip, int(mv["cid"]))
+    was, now_at = _dt(mv.get("from")), _dt(mv.get("to"))
+    from .longvideo import MOVABLE
+
+    if (m is None or m.youtube_id or m.status not in MOVABLE or was is None or m.publish_at is None or now_at is None
+            or abs((m.publish_at - now_at).total_seconds()) > 60 or was < utcnow() + timedelta(minutes=30)):
+        return
+    m.publish_at = was
+    c.kw = {**c.kw, "film": {**c.kw["film"], "moved": {**mv, "given_back": _iso(utcnow())}}}
+
+
+def lose_day(s, c, error: str, state: str = "failed") -> None:
+    """The film leaves the line: failed / cancelled / discarded, its day (and the moved Short) given back."""
+    give_back(s, c)
+    c.status, c.autoqueue, c.publish_at, c.error = "failed", False, None, error
+    c.kw = {**c.kw, "film": {**c.kw["film"], "state": state}}
+
+
 def films_due(now: datetime | None = None) -> dict:
     """Timed job (every 30 min): plan the films of the next days, give up on films not made in time."""
     now = now or utcnow()
@@ -383,12 +407,15 @@ def films_due(now: datetime | None = None) -> dict:
         for c in films(s):
             f = c.kw["film"]
             if f.get("state") in OPEN and c.status == "draft" and c.publish_at and c.publish_at - now < GIVE_UP:
-                c.status, c.autoqueue, c.publish_at = "failed", False, None
-                c.error = "Film not made in time (is the helper PC on and ready for films?). Its day went back to the Shorts."
-                c.kw = {**c.kw, "film": {**f, "state": "failed"}}
+                lose_day(s, c, "Film not made in time (is the helper PC on and ready for films?). Its day went back to the Shorts.")
                 out["gave_up"] += 1
         s.commit()
     if not cfg["on"]:
+        return out
+    ok, why = helper_ready()
+    if not ok:  # nobody can make it: plan nothing (a planned film would push a Short away and then give up)
+        _note(skipped=f"No film planned: the helper PC is not ready for films ({why}).", tried=_iso(now))
+        out["waiting"] = why
         return out
     for fmt in ("short", "long"):
         with SessionLocal() as s:
@@ -406,6 +433,12 @@ def make_now(fmt: str = "short") -> dict:
     cfg = settings()
     now = utcnow()
     with SessionLocal() as s:
+        if dest_for(s, cfg) is None:
+            return {"skipped": "connect a YouTube channel first"}
+    ok, why = helper_ready()
+    if not ok:
+        return {"skipped": f"The helper PC is not ready for films ({why}). Start it (it installs what it needs by itself)."}
+    with SessionLocal() as s:
         taken = {c.kw["film"].get("target") for c in films(s)}
     for t in targets(cfg, fmt, now, NOW_AHEAD, ahead=timedelta(hours=6)) or []:
         if _iso(t) not in taken:
@@ -419,8 +452,7 @@ def cancel_waiting(why: str) -> int:
     with SessionLocal() as s:
         for c in films(s):
             if c.kw["film"].get("state") in OPEN and c.status == "draft" and c.youtube_id is None:
-                c.status, c.error, c.autoqueue, c.publish_at = "failed", why, False, None
-                c.kw = {**c.kw, "film": {**c.kw["film"], "state": "cancelled"}}
+                lose_day(s, c, why, "cancelled")
                 n += 1
         s.commit()
     return n
@@ -464,7 +496,8 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
             c = s.get(Clip, busy)
             if c is not None and is_film(c) and c.kw["film"].get("state") in ("making", "story_making") \
                     and c.kw["film"].get("worker") == wid:
-                c.kw = {**c.kw, "film": {**c.kw["film"], "lease": _iso(now)}}
+                # only the lease column: a delivery of this very film may be writing kw right now (never overwritten)
+                s.execute(update(Clip).where(Clip.id == busy, Clip.status == "draft").values(job_lease=now))
                 s.commit()
         return []
     if film_header != "1" or not allowed():
@@ -473,7 +506,7 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
         rows = [c for c in films(s) if c.status == "draft" and c.kw["film"].get("state") in STORY + WAITING]
         for c in rows:
             f = c.kw["film"]
-            lease = _dt(f.get("lease"))
+            lease = max([x for x in (_dt(f.get("lease")), c.job_lease) if x is not None], default=None)
             if f.get("state") in ("making", "story_making") and lease and now - lease < LEASE:
                 return []  # one film at a time
         # a story the owner is waiting for first (it takes minutes), then by publish time
@@ -482,13 +515,12 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
             f = dict(c.kw["film"])
             story = f.get("state") in STORY
             if int(f.get("tries") or 0) >= MAX_TRIES:
-                c.status, c.autoqueue, c.publish_at = "failed", False, None
-                c.error = f"The helper PC could not make this film ({MAX_TRIES} tries): " + (f.get("error") or "unknown error")
-                c.kw = {**c.kw, "film": {**f, "state": "failed"}}
+                lose_day(s, c, f"The helper PC could not make this film ({MAX_TRIES} tries): " + (f.get("error") or "unknown error"))
                 continue
             f.update(state="story_making" if story else "making", lease=_iso(now), tries=int(f.get("tries") or 0) + 1,
                      worker=wid, progress={"stage": "starting on the helper PC", "pct": None, "at": _iso(now)})
             c.kw = {**c.kw, "film": f}
+            c.job_lease = now
             s.commit()
             frames = [{"url": f"/api/worker/film-frame/{c.id}/{i}", **{k: x[k] for k in ("what", "credit", "license", "source")}}
                       for i, x in enumerate(f.get("frames") or [])]
@@ -517,11 +549,9 @@ def failed(cid: int, error: str) -> dict:
             return {"ok": True, "ignored": True}
         f.update(state="story_wanted" if f["state"] == "story_making" else "wanted", lease=None, error=(error or "")[:300],
                  progress={"stage": "failed, trying again: " + (error or "")[:120], "pct": None, "at": _iso(utcnow())})
-        if int(f.get("tries") or 0) >= MAX_TRIES:
-            f["state"] = "failed"
-            c.status, c.autoqueue, c.publish_at = "failed", False, None
-            c.error = f"The helper PC could not make this film ({MAX_TRIES} tries): {(error or '')[:300]}"
         c.kw = {**c.kw, "film": f}
+        if int(f.get("tries") or 0) >= MAX_TRIES:
+            lose_day(s, c, f"The helper PC could not make this film ({MAX_TRIES} tries): {(error or '')[:300]}")
         s.commit()
     return {"ok": True}
 
@@ -586,6 +616,8 @@ def deliver_story(cid: int, meta_raw: str, files: dict) -> dict:
                 continue
             if not d.get("own_clip") and not FREE_RE.search(str(d.get("license") or "")):
                 continue  # a non-free picture is never offered
+            if d.get("own_clip") and not str(d.get("url") or "").startswith(f"/api/worker/film-frame/{cid}/"):
+                continue  # a clip frame only from this film's own offered frames
             good.append({k: str(d.get(k) or "")[:400] for k in ("title", "url", "thumb", "credit", "license", "license_url", "source", "what")}
                         | {"w": int(d.get("w") or 0), "h": int(d.get("h") or 0), "own_clip": bool(d.get("own_clip")),
                            "pic": str(d.get("pic") or "")[:20]})
@@ -709,8 +741,7 @@ def discard(cid: int) -> dict:
             raise LookupError("not a film")
         if c.youtube_id or c.status in ("uploading", "uploaded"):
             raise ValueError("This film is already on YouTube.")
-        c.status, c.error, c.autoqueue, c.publish_at = "failed", "Discarded by you.", False, None
-        c.kw = {**c.kw, "film": {**c.kw["film"], "state": "discarded"}}
+        lose_day(s, c, "Discarded by you.", "discarded")
         s.commit()
     return {"ok": True}
 
@@ -790,10 +821,12 @@ class Refused(ValueError):
     pass
 
 
-def check_photos(photos) -> list[dict]:
-    """Every picture must have a free licence (or be a frame of the channel's own licensed clip, with its credit)."""
+def check_photos(photos, frames: list | None = None) -> list[dict]:
+    """Every picture must have a free licence, or be one of the frames of the channel's own licensed clips that the
+    server offered for this film (frames: kw["film"]["frames"]), with that clip's credit."""
     if not isinstance(photos, list) or not photos:
         raise Refused("no photo credits were sent")
+    offered = {(str(x.get("credit") or ""), str(x.get("source") or "")) for x in (frames or [])}
     out = []
     for p in photos[:60]:
         if not isinstance(p, dict):
@@ -801,8 +834,8 @@ def check_photos(photos) -> list[dict]:
         lic, credit = str(p.get("license") or ""), str(p.get("credit") or "")
         own = bool(p.get("own_clip"))
         if own:
-            if not credit:
-                raise Refused("a clip frame without its credit")
+            if not credit or (credit, str(p.get("source") or "")) not in offered:
+                raise Refused(f"photo {p.get('id')} claims to be a frame of the channel's own clip, but no such frame was offered")
         elif not re.search(r"public domain|^pd\b|^pd-|cc0|cc[- ]by(?!.*\bnc\b)(?!.*\bnd\b)", lic, re.I):
             raise Refused(f"photo {p.get('id')} has a licence that is not free ({lic or 'none'})")
         out.append({k: str(p.get(k) or "")[:300] for k in ("id", "what", "credit", "license", "license_url", "source")}
@@ -817,7 +850,10 @@ def deliver(cid: int, file, meta_raw: str) -> dict:
         meta = json.loads(meta_raw or "{}")
     except ValueError:
         raise Refused("the film's details are not readable")
-    photos = check_photos(meta.get("photos"))
+    with SessionLocal() as s:
+        c0 = s.get(Clip, cid)
+        frames = (c0.kw.get("film") or {}).get("frames") if c0 is not None and isinstance(c0.kw, dict) else None
+    photos = check_photos(meta.get("photos"), frames)
     script = meta.get("script") if isinstance(meta.get("script"), dict) else {}
     with SessionLocal() as s:
         c = s.get(Clip, cid)
@@ -873,6 +909,28 @@ def deliver(cid: int, file, meta_raw: str) -> dict:
 
     executor.submit(run_render, cid)  # by its usual name (the watchdog sees it); render.run_render comes to run() here
     return {"ok": True, "seconds": round(secs, 2)}
+
+
+def upload_ok(s, c) -> bool:
+    """scheduler._process_queue, right before the upload: the switch is on, and an ask-first film has the owner's OK."""
+    if not allowed():
+        if c.error != SWITCHED_OFF:
+            c.error = SWITCHED_OFF
+            s.commit()
+        return False
+    if (c.kw.get("film") or {}).get("state") == "approve":  # (should never be queued; never uploaded without the OK)
+        c.status, c.autoqueue = "rendered", False
+        s.commit()
+        return False
+    return True
+
+
+SWITCHED_OFF = "Waits: cinematic films are switched off for this account (it goes up when they are switched on again)."
+
+
+def is_long_film(c) -> bool:
+    """A 16:9 film counts as the day's long video (never on the same Pacific day as the weekly compilation)."""
+    return is_film(c) and (c.kw["film"].get("format") == "long")
 
 
 # ---------------------------------------------------------------- finishing (render.run_render -> here)
@@ -991,6 +1049,9 @@ def new_typed(topic: str, fmt: str = "short", lang: str = "") -> dict:
     fmt = fmt if fmt in fp.FORMATS else "short"
     if cfg["ask_typed"]:
         return plan(fmt, None, "typed", cfg, topic_text=topic, lang=lang, ask=True)
+    ok, why = helper_ready()
+    if not ok:  # it would take a Short's day at once: only when the helper PC can make it
+        raise ValueError(f"The helper PC is not ready for films ({why}). Switch 'Ask me before making' on, or start the helper.")
     now = utcnow()
     with SessionLocal() as s:
         taken = {c.kw["film"].get("target") for c in films(s)}
@@ -1056,6 +1117,8 @@ def router():
         dest_id: int | None = None
         hour: int | None = None
         long_hour: int | None = None
+        ask_typed: bool | None = None
+        ask_auto: bool | None = None
 
     class NowIn(BaseModel):
         format: str = "short"

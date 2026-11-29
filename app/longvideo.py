@@ -164,6 +164,12 @@ def _note_state(did: int, **kw):
         set_setting(STATE_KEY, json.dumps(st))
 
 
+def _long_film(c) -> bool:
+    """A 16:9 cinematic film (app/films.py) holds a day's long-video place too."""
+    kw = getattr(c, "kw", None)
+    return bool(isinstance(kw, dict) and isinstance(kw.get("film"), dict) and kw["film"].get("format") == "long")
+
+
 def is_long(c) -> bool:
     return bool(isinstance(getattr(c, "kw", None), dict) and c.kw.get("long"))
 
@@ -531,7 +537,7 @@ def place(s, dest_id: int, target: datetime, skip_id: int | None = None) -> dict
             if any(abs((x.publish_at - slot).total_seconds()) < 60 for x in rows):
                 why = "another video already goes public at that minute"
                 continue
-            if any(is_long(x) for x in rows):
+            if any(is_long(x) or _long_film(x) for x in rows):
                 why = "that day already has a long video"
                 continue
             mine = [x for x in rows if x.destination_id == dest_id]

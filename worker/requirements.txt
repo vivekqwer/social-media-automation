@@ -3,6 +3,8 @@
 imageio-ffmpeg   # ffmpeg binary, no separate install needed
 deno             # JS runtime yt-dlp needs for full-quality YouTube formats
 faster-whisper>=1.1
-# cinematic food films (worker/film_maker.py): the Skia film engine; only where ready-made wheels exist, so a PC
-# without one still installs everything else (films then report "skia-python is not installed")
+# cinematic food films (worker/film_maker.py): the Skia film engine. The platform marker skips it on machines without a
+# ready-made wheel. NOTE: pip -r is all-or-nothing - if this line cannot be installed, the whole update install fails
+# (the helper still starts with what it had); film_maker then retries "pip install skia-python" alone every 12 hours
+# and the card says "skia-python is not installed" until it works.
 skia-python>=87.6; python_version >= "3.9" and (platform_machine == "AMD64" or platform_machine == "x86_64" or platform_machine == "arm64" or platform_machine == "aarch64")

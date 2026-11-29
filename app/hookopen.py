@@ -69,8 +69,8 @@ def wanted(clip) -> bool:
     if getattr(clip, "pc_item_id", None):
         return False  # a video from the PC folder goes up as it is
     kw = getattr(clip, "kw", None)
-    if isinstance(kw, dict) and kw.get("long"):
-        return False
+    if isinstance(kw, dict) and (kw.get("long") or kw.get("film")):
+        return False  # a long video; a cinematic film opens with its own hook (app/films.py)
     return on()
 
 

@@ -319,6 +319,11 @@ def _process_queue():
 
                 if not longvideo.upload_ok(s, c):
                     continue
+            if isinstance(c.kw, dict) and c.kw.get("film"):  # a cinematic film (app/films.py): its switch, the owner's OK
+                from . import films
+
+                if not films.upload_ok(s, c):
+                    continue
             # atomic claim: only one worker can flip queued -> uploading
             res = s.execute(update(Clip).where(Clip.id == cid, Clip.status == "queued").values(status="uploading"))
             s.commit()
