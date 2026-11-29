@@ -495,8 +495,14 @@ def guard_due() -> dict:
     out = apply()
     try:
         out = dict(out or {})
-        if get_setting(PURGE_KEY):
-            out["purge"] = purge()  # the owner's delete request, until everything off topic is gone
+        raw = get_setting(PURGE_KEY)
+        if raw:
+            try:
+                req = json.loads(raw)
+                req = req if isinstance(req, dict) else {}
+            except (TypeError, ValueError):
+                req = {}
+            out["purge"] = purge(also=req.get("also") or [], also_public=bool(req.get("public")))  # until all gone
         out["private"] = hide_uploaded()
     except Exception:  # noqa: BLE001
         log.exception("niche guard: keeping off-topic videos private")

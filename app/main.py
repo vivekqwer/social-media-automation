@@ -1879,6 +1879,8 @@ def overview():
             "thumbs_pending": s.query(Clip).filter(Clip.thumb_pending.is_(True), Clip.status == "uploaded").count(),
             "thumbs_limit": s.query(Clip).filter(Clip.thumb_pending.is_(True), Clip.status == "uploaded",
                                                  Clip.thumb_note.like("%daily limit%")).count(),
+            "thumbs_verified": bool(get_setting("thumbs_verified")) or s.query(Clip).filter(
+                Clip.status == "uploaded", Clip.thumb_note == "Thumbnail set on YouTube").count() > 0,
         }
 
 
@@ -2854,7 +2856,8 @@ def admin_niche_guard(body: NicheGuardIn):
         out["private"] = niche_guard.hide_uploaded()
     if body.purge:
         if not body.dry:
-            set_setting(niche_guard.PURGE_KEY, utcnow().isoformat())  # finished by the 6-hourly job if YouTube's budget runs out
+            set_setting(niche_guard.PURGE_KEY, json.dumps({"at": utcnow().isoformat(), "also": body.clip_ids,
+                                                           "public": body.allow_public}))  # finished by the 6-hourly job
         out["purge"] = niche_guard.purge(dry=body.dry, also=body.clip_ids, also_public=body.allow_public)
     out["preview"] = niche_guard.preview()
     return out
@@ -3693,6 +3696,8 @@ def setup_checklist():
                                            (Clip.thumb_note.is_(None) | ~Clip.thumb_note.like("%daily limit%"))).count()  # not a verification matter
         thumbs_ok = s.query(Clip).filter(Clip.status == "uploaded", Clip.thumb_path.isnot(None),
                                          Clip.thumb_pending.isnot(True)).count()
+        if get_setting("thumbs_verified"):  # verified: what still waits is YouTube's pace, not a step for the owner
+            thumbs_wait, thumbs_ok = 0, max(thumbs_ok, 1)
         hp = _helper_state(s)
         llm = s.query(Worker).filter(Worker.approved.is_(True), Worker.llm.is_(True)).count() > 0
         ai_st = next((w.ai_status for w in s.query(Worker).filter(Worker.approved.is_(True)).order_by(Worker.last_seen.desc())

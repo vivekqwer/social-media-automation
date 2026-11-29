@@ -491,6 +491,7 @@ def api_search_cc(topic: str, skip: set, n: int, pages: int = 3) -> list[str]:
     return out[:n]
 
 
+VERIFIED_KEY = "thumbs_verified"  # set once YouTube accepted a custom thumbnail (or limited them): no more "verify" alarm
 THUMB_PAUSE_KEY = "thumb_rate_until"  # YouTube said "too many thumbnails" (429): no thumbnail is sent until then
 
 
@@ -517,6 +518,7 @@ def thumb_error_text(e) -> str:
 
         from .db import set_setting
 
+        set_setting(VERIFIED_KEY, "1")  # a daily limit only applies to a verified channel
         if not thumb_paused():
             set_setting(THUMB_PAUSE_KEY, (utcnow() + timedelta(hours=20)).isoformat())
         return ("Waiting: YouTube's daily limit for thumbnail changes on this channel is reached. "
@@ -532,6 +534,7 @@ def push_thumbnail(c) -> bool:
     try:
         set_thumbnail(c.destination_id, c.youtube_id, c.thumb_path)
         c.thumb_note, c.thumb_pending = "Thumbnail set on YouTube", False
+        set_setting(VERIFIED_KEY, "1")  # YouTube accepted one: the channel is phone-verified
         return True
     except Exception as e:  # noqa: BLE001
         c.thumb_note, c.thumb_pending = thumb_error_text(e), True
