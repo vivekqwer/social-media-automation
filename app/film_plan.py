@@ -544,7 +544,25 @@ def fallback_script(topic: str, lang: str, fmt: str, structure: str = "") -> dic
         structure = "transformation"
         story = (f"{dish.capitalize()} is loved everywhere, but every region cooks it its own way; families hand their "
                  f"recipes down, and every plate ends up telling its own small story.")
-    if fmt == "long":  # a long film without the AI: the seed's story, then the general lines, then the call
+    if fmt == "long" and seed:  # a long film without the AI: three checked stories in one film (about 2 minutes)
+        i0 = SEEDS.index(seed)
+        trio = [SEEDS[(i0 + k * 4) % len(SEEDS)] for k in range(3)]
+        names = [s["dish"] for s in trio]
+        lines = [_l(f"{names[0].capitalize()}, {names[1]} and {names[2]}: three famous foods, three surprising stories.",
+                    "THREE FOOD STORIES", names[0])]
+        for k, s in enumerate(trio):
+            body = [dict(x) for x in s["lines"][:-1]]
+            body[0] = dict(body[0], text=("First" if k == 0 else "Next" if k == 1 else "Finally") + ", " + body[0]["text"][0].lower()
+                           + body[0]["text"][1:])
+            lines += body
+        lines.append(_l("Three dishes, three journeys, and every one of them now feels completely Indian.", "ALL INDIAN NOW", names[0]))
+        lines.append(_l("Which story surprised you most? Comment below and follow for more food stories.", "COMMENT BELOW", names[0]))
+        lines = lines[:FORMATS["long"]["lines"][1]]
+        topic = f"The stories of {names[0]}, {names[1]} and {names[2]}"
+        story = (f"Three foods India loves seem home-grown, but each one hides a journey or a problem; traders, kitchens and "
+                 f"clever cooks carried them through it, and today {names[0]}, {names[1]} and {names[2]} are all Indian.")
+        structure = "journey_map"
+    elif fmt == "long":  # no seed: the general lines, then the call
         extra = [_l(t.format(dish=dish), typed, dish) for t, typed in GENERIC]
         body = lines[:-1] + [x for x in extra if norm_topic(x["text"]) not in {norm_topic(y["text"]) for y in lines}]
         while len(body) < FORMATS["long"]["lines"][0] - 1:
@@ -626,10 +644,13 @@ def scene_plan(script: dict, timing: dict, meta: dict, fmt: str, seed: int = 7, 
     # frame maths (engine: px per world unit = zoom * width / 3840). 9:16 at zoom 1.15 shows 3339 x 5937 world units;
     # the captions sit from 0.66 H down, so every print ends BOTTOM world units below the camera centre and the hook /
     # label text goes above the print (the top ~8% stays free for the like & subscribe sticker).
-    PW = 2950 if vertical else 2400  # print width
-    MAXH = 2300 if vertical else 1500  # print height cap
+    # 16:9 (zoom 0.7 shows 5486 x 3086): the print sits left of centre, its words to its right (wide frames have room
+    # beside the picture, not above it); captions at the bottom.
+    PW = 2950 if vertical else 2500  # print width
+    MAXH = 2300 if vertical else 1700  # print height cap
     ZOOM = 1.15 if vertical else 0.7
-    BOTTOM = 840 if vertical else 600
+    BOTTOM = 840 if vertical else 790
+    SIDEW = 1750  # 16:9: width of the words beside the print
     prev_pin = None
     clusters = []
     stamp_turn = 0
@@ -661,15 +682,30 @@ def scene_plan(script: dict, timing: dict, meta: dict, fmt: str, seed: int = 7, 
         prev_pin = pin
         hit = word_time(sg, line.get("key") or "")
         typed = (line.get("typed") or "").strip()
-        maxw = 3000 if vertical else 3400
+        maxw = 3000 if vertical else SIDEW
+        side = [0.0]
+
+        def put(rows, size, t_in_, style):
+            """Words of this line: above the print (9:16) or beside it (16:9)."""
+            look = {"bar": {"rgb": [20, 18, 16], "bar": [246, 206, 46], "bar_h": 0.95, "shadow": False, "grunge": False},
+                    "plain": {"rgb": [246, 243, 236]},
+                    "year": {"rgb": [246, 243, 236], "type_on": 0.45, "hit": 0.5}}[style]
+            if vertical:
+                for k, r_ in enumerate(rows):
+                    items.append({"cls": "BigText", "args": {"text": r_, "x": cx, "y": top - 260 - (len(rows) - 1 - k) * size * 1.08,
+                                                             "size": size, "t_in": t_in_, **look}})
+                return
+            tw = max(0.5 * size * len(r_) for r_ in rows)
+            x = cx + w / 2 + 320 + tw / 2
+            y0 = py - (len(rows) - 1) * size * 0.56 + size * 0.36
+            for k, r_ in enumerate(rows):
+                items.append({"cls": "BigText", "args": {"text": r_, "x": x, "y": y0 + k * size * 1.12, "size": size, "t_in": t_in_, **look}})
+            side[0] = max(side[0], 320 + tw)
+
         if i == 1:  # the hook: big text over the most striking photo, there from the first frame
-            rows = _wrap2(typed or line["text"].upper(), 14 if vertical else 22)
-            size = min(_fit(r, 470 if vertical else 330, maxw) for r in rows)
-            for k, r in enumerate(rows):
-                yy = top - 260 - (len(rows) - 1 - k) * size * 1.08
-                items.append({"cls": "BigText", "args": {"text": r, "x": cx, "y": yy, "size": size, "t_in": -1.0,
-                                                         "rgb": [20, 18, 16], "bar": [246, 206, 46], "bar_h": 0.95,
-                                                         "shadow": False, "grunge": False}})
+            rows = _wrap2(typed or line["text"].upper(), 14 if vertical else 12)
+            size = min(_fit(r_, 470 if vertical else 420, maxw) for r_ in rows)
+            put(rows, size, -1.0, "bar")
             items.append({"cls": "Stamp", "args": {"text": "TRUE STORY", "x": cx + w * 0.22, "y": bottom - 120,
                                                    "size": 230 if vertical else 170, "rot": -9, "t_in": max(0.6, hit)}})
             cues.append({"kind": "boom", "t": 0.02, "gain": 0.45})
@@ -683,25 +719,18 @@ def scene_plan(script: dict, timing: dict, meta: dict, fmt: str, seed: int = 7, 
             # the engine's typewriter label (mono, tracking 0.14): about 0.74 em a letter; it must stay on the map
             lw = len(line["place"]) * lsz * k_pin * 0.74 + 60 * k_pin
             room_r, room_l = (1 - fx) * w, fx * w
-            side = "right" if room_r >= lw or room_r >= room_l else "left"
+            side_ = "right" if room_r >= lw or room_r >= room_l else "left"
             if max(room_r, room_l) < lw:  # a long name near the middle: smaller letters
                 lsz = max(36, lsz * max(room_r, room_l) / lw)
             items.append({"cls": "MapPin", "args": {"x": mx, "y": my, "label": line["place"].upper(), "t_in": max(L + 0.2, hit - 0.1),
-                                                    "label_side": side, "size": k_pin, "label_size": round(lsz)}})
+                                                    "label_side": side_, "size": k_pin, "label_size": round(lsz)}})
             if typed and typed.upper() != line["place"].upper():
-                size = _fit(typed, 400 if vertical else 300, maxw)
-                items.append({"cls": "BigText", "args": {"text": typed, "x": cx, "y": top - 240, "size": size, "t_in": L + 0.1,
-                                                         "rgb": [246, 243, 236]}})
+                put([typed], _fit(typed, 400 if vertical else 360, maxw), L + 0.1, "plain")
         elif line.get("year") and i != n:
-            size = 900 if vertical else 620
-            items.append({"cls": "BigText", "args": {"text": line["year"], "x": cx + (0 if vertical else w * 0.15), "y": top - 240,
-                                                     "size": size, "t_in": max(L + 0.1, word_time(sg, line["year"]) - 0.15),
-                                                     "rgb": [246, 243, 236], "type_on": 0.45, "hit": 0.5}})
+            put([line["year"]], 900 if vertical else 620, max(L + 0.1, word_time(sg, line["year"]) - 0.15), "year")
         elif i == n:  # the call to action: a label, then the pull-back over the board
-            size = _fit(typed or "COMMENT BELOW", 440 if vertical else 320, maxw)
-            items.append({"cls": "BigText", "args": {"text": typed or "COMMENT BELOW", "x": cx, "y": top - 260, "size": size,
-                                                     "t_in": L + 0.1, "rgb": [20, 18, 16], "bar": [246, 206, 46], "bar_h": 0.95,
-                                                     "shadow": False, "grunge": False}})
+            rows = [typed or "COMMENT BELOW"] if vertical else _wrap2(typed or "COMMENT BELOW", 12)
+            put(rows, min(_fit(r_, 440 if vertical else 380, maxw) for r_ in rows), L + 0.1, "bar")
         else:
             stamp_turn += 1
             if typed and stamp_turn % 2 == 1 and len(typed) <= 16:
@@ -709,12 +738,10 @@ def scene_plan(script: dict, timing: dict, meta: dict, fmt: str, seed: int = 7, 
                 items.append({"cls": "Stamp", "args": {"text": typed, "x": cx + rnd.uniform(-0.12, 0.12) * w, "y": bottom - ssize * 0.3,
                                                        "size": ssize, "rot": rnd.choice((-1, 1)) * rnd.uniform(5, 10), "t_in": hit - 0.05}})
             elif typed:
-                size = _fit(typed, 420 if vertical else 300, maxw)
-                items.append({"cls": "BigText", "args": {"text": typed, "x": cx, "y": top - 240, "size": size, "t_in": hit - 0.12,
-                                                         "rgb": [20, 18, 16], "bar": [246, 206, 46], "bar_h": 0.95,
-                                                         "shadow": False, "grunge": False}})
+                rows = [typed] if vertical else _wrap2(typed, 12)
+                put(rows, min(_fit(r_, 420 if vertical else 380, maxw) for r_ in rows), hit - 0.12, "bar")
         # camera (from the beat's "camera"): land just after the print appears, then move while the line is spoken
-        ccx, ccy = cx, cy
+        ccx, ccy = cx + side[0] / 2, cy
         lean = rnd.uniform(-0.9, 0.9)
         radius = (2900 if vertical else 2600)
         z0, z1, drift = {"push": (0.98, 1.06, 90), "close": (1.02, 1.12, 60), "wide": (0.84, 0.9, 120),

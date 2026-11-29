@@ -637,6 +637,10 @@ def deliver(cid: int, file, meta_raw: str) -> dict:
         c.end, c.title, c.description, c.tags, c.thumb_text = round(secs, 2), title, desc, tags, hook_text
         p.title, p.description, p.tags, p.duration = title, desc, tags, round(secs, 2)
         s.commit()
+    if str(script.get("topic") or "").startswith("The stories of"):  # a long film of three stories: none of them again soon
+        for sd in fp.SEEDS:
+            if sd["dish"] != dish and sd["dish"] in script["topic"]:
+                _remember_topic(sd["topic"], sd["dish"], cid, utcnow())
     _note(last={"cid": cid, "title": title, "at": _iso(utcnow()), "render_s": meta.get("render_s")},
           last_structure=script.get("structure") or f.get("structure"))
     from .jobs import executor
