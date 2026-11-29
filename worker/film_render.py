@@ -167,7 +167,7 @@ def main():
     ap.add_argument("--audio", default="")
     ap.add_argument("--captions", default="short", choices=["short", "highlighter", "clean", "redbar", "none"])
     ap.add_argument("--workers", type=int, default=0)
-    ap.add_argument("--crf", type=int, default=20)
+    ap.add_argument("--crf", type=int, default=23)  # the film grain makes files big: 23 keeps a 45 s Short near 25 MB
     ap.add_argument("--fast", action="store_true", help="a slow PC: no glow pass, at most 2 motion-blur sub-frames")
     a = ap.parse_args()
     if a.fast:
