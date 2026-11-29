@@ -397,7 +397,14 @@ def run_channel(channel_id: int):
                     why = youtube.SEARCH_NOTE.get()
                     log.append(f"search skipped: {why}" if why else "no new Creative Commons videos found for this topic")
             else:
-                ids = [i for i in list_video_ids(ch.resolved_url, ch.videos_per_run * 4) if i not in seen]
+                ids = None
+                if ch.pick == "popular":  # most viewed of their recent uploads first (permission sources)
+                    from . import creator_discovery
+
+                    ids = creator_discovery.popular_video_ids(ch.resolved_url, seen, ch.videos_per_run * 4,
+                                                              ch.destination_id)
+                if ids is None:
+                    ids = [i for i in list_video_ids(ch.resolved_url, ch.videos_per_run * 4) if i not in seen]
                 if not ids:  # the newest videos are all used: go back through the channel's older uploads
                     ids = [i for i in list_video_ids(ch.resolved_url, OLDER_DEPTH) if i not in seen]
                     if ids:

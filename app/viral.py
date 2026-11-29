@@ -45,6 +45,7 @@ def _rows(items: list, short_flag: bool | None = None) -> list[dict]:
         out.append({"video_id": it["id"], "title": sn.get("title", ""), "channel": sn.get("channelTitle", ""),
                     "channel_id": sn.get("channelId", ""), "published": sn.get("publishedAt", ""),
                     "views": int(st.get("viewCount") or 0), "likes": int(st.get("likeCount") or 0),
+                    "tags": (sn.get("tags") or [])[:8],
                     "comments": int(st.get("commentCount") or 0), "duration": dur,
                     "cc": (it.get("status") or {}).get("license") == "creativeCommon",
                     "short": short_flag if short_flag is not None else 0 < dur <= 60})
@@ -202,6 +203,11 @@ def pick_today(extra: str | None = None) -> list:
                  and not youtube.RISKY.search(r["title"]) and not permissions.LABELS.search(r["channel"])
                  and not LIVE_RE.search(r["title"])
                  and creators.get(r["channel_id"], {}).get("status") not in ("declined", "skipped")]
+        from . import creator_discovery
+
+        nn = creator_discovery.niche_now()  # a channel with a niche: only videos of that niche are picked
+        if nn:
+            cands = [r for r in cands if creator_discovery.on_topic(nn, r["title"], r.get("tags"))]
     # creators who already said yes first, then Creative Commons, then everyone else
     cands.sort(key=lambda r: 0 if creators.get(r["channel_id"], {}).get("status") == "granted" else 1 if r["cc"] else 2)
     unknown = [r["channel_id"] for r in cands if not r["cc"] and r["channel_id"] not in creators][:50]

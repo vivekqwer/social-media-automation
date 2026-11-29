@@ -101,6 +101,7 @@ PERMS = [
     ("gmail.send", "extras", "Permission mails to creators (send, and read their replies)", True),
     ("permissions.manage", "extras", "Permission inbox (find creators, record yes / no)", True),
     ("permissions.auto", "extras", "Permission mails sent by themselves (the account still switches it on)", True),
+    ("creators.discover", "extras", "Creators of the channel's niche for the permission inbox (most viewed, on topic, India first; viral picks follow the niche)", True),
     ("ideas.competitors", "extras", "Competitor tracker", True),
     ("meta.use", "extras", "Instagram + Facebook", True),
     ("telegram.use", "extras", "Telegram", True),
@@ -411,6 +412,9 @@ ROUTES = [
     ("POST", "/api/permissions/{cid}/send", "gmail.send", "Sent a permission mail"),
     ("POST", "/api/viral/send", "gmail.send", "Sent the ready permission mails"),
     ("POST", "/api/permissions/refresh", "permissions.manage", None),
+    ("GET", "/api/permissions/discovery", "creators.discover", None),  # niche discovery: found / mailed / yes / sources
+    ("POST", "/api/admin/creators/seed", SUPER, "Added creators from a pasted list to the permission inbox"),
+    ("POST", "/api/admin/creators/discover", SUPER, "Ran a big niche creator discovery round now"),
     ("POST", "/api/permissions/rewrite", "permissions.manage", None),
     ("POST", "/api/permissions/find-emails", "permissions.manage", None),
     ("POST", "/api/permissions/{cid}/find-email", "permissions.manage", None),
