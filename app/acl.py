@@ -401,6 +401,13 @@ ROUTES = [
     ("POST", "/api/settings/films", "videos.films", "Changed cinematic films"),
     ("POST", "/api/films/now", "videos.films", "Made a cinematic film now"),  # clips.create inside
     ("GET", "/api/films/{cid}/story", "videos.films", None),
+    ("POST", "/api/films/draft", "videos.films", "Asked for a cinematic film about a topic"),  # clips.create inside
+    ("GET", "/api/films/{cid}/draft", "videos.films", None),
+    ("POST", "/api/films/{cid}/draft", "videos.films", None),
+    ("GET", "/api/films/{cid}/photo/{i}/{k}", "videos.films", None),
+    ("GET", "/api/films/{cid}/voice", "videos.films", None),
+    ("POST", "/api/films/{cid}/approve", "videos.films", "Approved a cinematic film for upload"),  # clips.approve inside
+    ("POST", "/api/films/{cid}/discard", "videos.films", "Discarded a cinematic film"),  # clips.discard inside
     ("GET", "/api/settings/comment", SIGNED, None),
     ("POST", "/api/settings/comment", "uploads.comment", "Changed the first comment"),
     ("POST", "/api/clips/{cid}/comment", "uploads.comment", None),
@@ -487,6 +494,8 @@ ROUTES = [
     ("POST", "/api/worker/film/{cid}", HELPER, None),  # the finished film (app/films.py)
     ("POST", "/api/worker/film-fail/{cid}", HELPER, None),
     ("GET", "/api/worker/film-frame/{cid}/{n}", HELPER, None),  # a frame of the channel's own licensed clip
+    ("POST", "/api/worker/film-story/{cid}", HELPER, None),  # the story + photo choices + a voice sample
+    ("POST", "/api/worker/film-progress/{cid}", HELPER, None),
 ]
 
 

@@ -157,8 +157,15 @@ def _download(url: str, dest: pathlib.Path, headers: dict | None = None, allow_a
 def search_commons(query: str, limit: int = 14) -> list[dict]:
     """Free-licence bitmap photos for a search, in Commons' relevance order (licence checked with the skill's FREE)."""
     fc = _commons()
-    r = fc.api(action="query", generator="search", gsrsearch=f"{query} filetype:bitmap", gsrnamespace=6, gsrlimit=limit,
-               prop="imageinfo", iiprop="url|size|mime|extmetadata", iiurlwidth=1600)
+    for attempt in range(3):  # Commons answers a busy API with {"error": ...} (maxlag / ratelimited): wait and ask again
+        r = fc.api(action="query", generator="search", gsrsearch=f"{query} filetype:bitmap", gsrnamespace=6, gsrlimit=limit,
+                   prop="imageinfo", iiprop="url|size|mime|extmetadata", iiurlwidth=1600)
+        if not r.get("error"):
+            break
+        time.sleep(5 * (attempt + 1))
+    else:
+        raise RuntimeError(f"Commons is busy ({str(r.get('error'))[:80]})")
+    time.sleep(0.4)  # be gentle with the shared API
     out = []
     for p in sorted((r.get("query") or {}).get("pages", []), key=lambda p: p.get("index", 0)):
         d = fc.info(p)
@@ -425,11 +432,89 @@ def draft_review(script: dict, timing: dict, plan: dict, proj: pathlib.Path, ffm
     return fp.review(script, timing, change, hold, last, black), ts
 
 
-# ---------------------------------------------------------------- the whole film
-def make(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log) -> dict:
-    """Make the film in `work`; returns {"video": path, "meta": {...}}. Raises with a plain reason."""
+# ---------------------------------------------------------------- the owner's story: chosen photos, progress
+def chosen_photos(chosen: list, proj: pathlib.Path, server: str, headers: dict, log) -> list[dict]:
+    """The photos the owner picked on the card (one per line, None = no photo for that line), downloaded again."""
+    pdir = proj / "assets" / "photos"
+    pdir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for i, d in enumerate(chosen or [], 1):
+        if not d:
+            continue
+        pid = f"P{i:02d}"
+        try:
+            if d.get("own_clip"):
+                _download(server + d["url"], pdir / f"{pid}.jpg", headers=headers, allow_any_host=True)
+            else:
+                if not free_licence(d.get("license") or ""):
+                    continue
+                _download(d.get("thumb") or d["url"], pdir / f"{pid}.jpg")
+        except Exception as e:  # noqa: BLE001
+            log(f"film: chosen photo {pid} failed ({str(e)[:80]})")
+            continue
+        out.append({"id": pid, "file": f"{pid}.jpg", "kind": "photo", "what": d.get("what") or (d.get("title") or "")[5:80],
+                    "credit": d.get("credit") or "", "license": d.get("license") or "", "license_url": d.get("license_url") or "",
+                    "source": d.get("source") or "", "license_ok": True, "own_clip": bool(d.get("own_clip"))})
+    return out
+
+
+def india_map(proj: pathlib.Path, log) -> dict | None:
     from app import film_plan as fp
 
+    try:
+        fc = _commons()
+        pages = (fc.api(action="query", titles=fp.INDIA_MAP["commons"], prop="imageinfo", iiprop="url|size|mime|extmetadata",
+                        iiurlwidth=1600).get("query") or {}).get("pages", [])
+        d = fc.info(pages[0]) if pages and not pages[0].get("missing") else None
+        if d and free_licence(d.get("license") or ""):
+            (proj / "assets" / "photos").mkdir(parents=True, exist_ok=True)
+            _download(d["thumb"], proj / "assets" / "photos" / "MAP.png")
+            return {"id": "MAP", "file": "MAP.png", "kind": "color", "what": "India location map", "credit": (d.get("credit") or "")[:160],
+                    "license": d.get("license") or "", "license_url": d.get("license_url") or "", "source": d.get("source") or "",
+                    "license_ok": True}
+    except Exception as e:  # noqa: BLE001
+        log(f"film: India map not used ({str(e)[:80]})")
+    return None
+
+
+def render_with_progress(cmd: list, proj: pathlib.Path, frames: int, prog, timeout: float):
+    """The render, telling the card "rendering n%" every ~30 s (from the workers' frame counts)."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **HIDE)
+    out_lines = []
+
+    def pump():
+        for line in p.stdout:
+            out_lines.append(line)
+
+    th = threading.Thread(target=pump, daemon=True)
+    th.start()
+    t0, last = time.time(), 0.0
+    while p.poll() is None:
+        time.sleep(3)
+        if time.time() - t0 > timeout:
+            p.kill()
+            raise RuntimeError("the render took too long")
+        if prog and time.time() - last > 30:
+            last = time.time()
+            done = 0
+            for f in (proj / "out" / "chunks").glob("*.prog"):
+                try:
+                    done += int(f.read_text() or 0)
+                except (OSError, ValueError):
+                    pass
+            prog(f"rendering on the PC {min(99, done * 100 // max(1, frames))}%", min(99, done * 100 // max(1, frames)))
+    th.join(timeout=5)
+    if p.returncode != 0:
+        raise RuntimeError("".join(out_lines)[-500:] or "the render failed")
+
+
+# ---------------------------------------------------------------- the whole film
+def make(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, prog=None) -> dict:
+    """Make the film in `work`; returns {"video": path, "meta": {...}}. Raises with a plain reason.
+    job["script"] / job["photos"]: the story and photo picks the owner checked on the card (used as they are)."""
+    from app import film_plan as fp
+
+    prog = prog or (lambda stage, pct=None: None)
     t_start = time.time()
     fmt = job.get("format") or "short"
     size = "x".join(map(str, fp.FORMATS[fmt]["size"]))
@@ -438,31 +523,49 @@ def make(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log) -> dict:
     voice = job.get("voice") or fp.VOICES.get(job.get("lang") or "en", fp.VOICES["en"])
     env = {**os.environ, "PATH": str(ffmpeg_dir(ffmpeg)) + os.pathsep + os.environ.get("PATH", ""), "PYTHONUTF8": "1"}
     seed = int(job.get("clip_id") or 1)
+    owner = isinstance(job.get("script"), dict) and job["script"].get("lines")
     reviews = []
-    for attempt in range(2):  # a draft that fails the review gets one new script
+    for attempt in range(1 if owner else 2):  # a draft that fails the review gets one new script (never the owner's)
         proj = work / f"try{attempt}"
         shutil.rmtree(proj, ignore_errors=True)
         proj.mkdir(parents=True)
-        script = write_script(job, llm[0], llm[1], llm[2], log, avoid_ai=attempt > 0 and reviews and reviews[-1].get("ai"))
-        if attempt and job.get("last_structure") and script.get("structure") == job.get("last_structure"):
-            script["structure"] = fp.next_structure(job.get("last_structure"), None, seed)
-        photos, has_map = gather_photos(script, proj, job, job.get("_server", ""), job.get("_headers", {}), log)
+        if owner:
+            script = fp.annotate({**job["script"], "topic": job["script"].get("topic") or job.get("topic", "")})
+        else:
+            prog("writing the story")
+            script = write_script(job, llm[0], llm[1], llm[2], log, avoid_ai=attempt > 0 and reviews and reviews[-1].get("ai"))
+            if attempt and job.get("last_structure") and script.get("structure") == job.get("last_structure"):
+                script["structure"] = fp.next_structure(job.get("last_structure"), None, seed)
+        prog("finding photos")
+        if owner and job.get("photos") is not None:
+            photos = chosen_photos(job["photos"], proj, job.get("_server", ""), job.get("_headers", {}), log)
+            m = india_map(proj, log) if any(x.get("place") for x in script["lines"][1:-1]) else None
+            has_map = m is not None
+            photos += [m] if m else []
+            if not [p for p in photos if p["id"] != "MAP"]:
+                photos, has_map = gather_photos(script, proj, job, job.get("_server", ""), job.get("_headers", {}), log)
+        else:
+            photos, has_map = gather_photos(script, proj, job, job.get("_server", ""), job.get("_headers", {}), log)
+        prog("making the voice")
         timing = make_voice(script, voice, proj, ffmpeg, log)
         plan = prepare(script, photos, has_map, timing, proj, fmt, seed + attempt)
-        probs, probe_ts = draft_review(script, timing, plan, proj, ffmpeg, size, cap, job.get("last_structure"))
+        prog("checking the draft frames")
+        probs, probe_ts = draft_review(script, timing, plan, proj, ffmpeg, size, cap, None if owner else job.get("last_structure"))
         reviews.append({"try": attempt, "problems": probs, "ai": script.get("source") == "ai"})
         if not probs:
             break
-        log(f"film: draft review found: {'; '.join(probs)[:200]}" + (" - writing a new script" if attempt == 0 else ""))
+        log(f"film: draft review found: {'; '.join(probs)[:200]}" + (" - writing a new script" if attempt == 0 and not owner else ""))
     t_draft = time.time()
+    prog("sound effects and mix")
     _run(_render_cmd(proj, ffmpeg, "--cues"), 600)
     _run([sys.executable, str(SCRIPTS / "build_sfx.py"), "--project", str(proj)], 900, env)
     _run([sys.executable, str(SCRIPTS / "mix_soundtrack.py"), "--project", str(proj), "--lufs", "-14", "--sfx-db", "-9"], 900, env)
     out = proj / "out" / "film.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
     t_render = time.time()
-    _run(_render_cmd(proj, ffmpeg, "--size", size, "--render-size", rsize, "--captions", cap, "--out", str(out),
-                     "--audio", "audio/mix.m4a"), 6 * 3600)
+    prog("rendering on the PC 0%", 0)
+    render_with_progress(_render_cmd(proj, ffmpeg, "--size", size, "--render-size", rsize, "--captions", cap, "--out", str(out),
+                                     "--audio", "audio/mix.m4a"), proj, int(timing["total_duration"] * 30), prog, 6 * 3600)
     render_s = time.time() - t_render
     # the finished file: the first second must move, and it must not be black
     chk = []
@@ -486,16 +589,117 @@ def make(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log) -> dict:
     return {"video": out, "meta": meta, "project": proj}
 
 
+def _thumb_bytes(path: pathlib.Path) -> bytes:
+    import io
+
+    from PIL import Image
+
+    im = Image.open(path).convert("RGB")
+    im.thumbnail((360, 360))
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=82)
+    return b.getvalue()
+
+
+def write_story(job: dict, work: pathlib.Path, llm: tuple, log, prog=None) -> dict:
+    """The story stage: the script, up to 3 free photo choices per line (small previews), a voice sample of the first
+    lines. Returns {"meta", "pics": {name: bytes}}."""
+    from app import film_plan as fp
+
+    prog = prog or (lambda stage, pct=None: None)
+    prog("writing the story")
+    script = write_script(job, llm[0], llm[1], llm[2], log)
+    work.mkdir(parents=True, exist_ok=True)
+    prog("finding photos")
+    dish = fp.dish_of(script.get("topic") or job.get("topic", "")) or job.get("topic", "")
+    cache, used, cands, pics, choice = {}, set(), [], {}, []
+    frames = list(job.get("frames") or [])
+    for i, line in enumerate(script["lines"]):
+        pool = []
+        for q in (line.get("search") or dish, dish):
+            if q not in cache:
+                try:
+                    cache[q] = search_commons(q)
+                except Exception as e:  # noqa: BLE001
+                    log(f"film: Commons search '{q}' failed ({str(e)[:80]})")
+                    cache[q] = []
+            pool += [d for d in cache[q] if d["title"] not in used and d["title"] not in {x["title"] for x in pool}]
+            if len(pool) >= 3:
+                break
+        row, scores = [], []
+        for d in pool[:3]:
+            f = work / f"c{i}_{len(row)}.jpg"
+            try:
+                _download(d["thumb"] or d["url"], f)
+                pics[f"p{i}_{len(row)}.jpg"] = _thumb_bytes(f)
+                scores.append(_colourful(f))
+            except Exception:  # noqa: BLE001
+                continue
+            row.append({"title": d["title"], "url": d.get("url") or "", "thumb": d.get("thumb") or "", "credit": (d.get("credit") or "")[:160],
+                        "license": d.get("license") or "", "license_url": d.get("license_url") or "", "source": d.get("source") or "",
+                        "w": d.get("w") or 0, "h": d.get("h") or 0, "what": d["title"][5:].rsplit(".", 1)[0][:80]})
+        if not row and frames:  # the channel's own licensed clips
+            fr = frames.pop(0)
+            f = work / f"c{i}_0.jpg"
+            try:
+                _download(job.get("_server", "") + fr["url"], f, headers=job.get("_headers", {}), allow_any_host=True)
+                pics[f"p{i}_0.jpg"] = _thumb_bytes(f)
+                row.append({"title": "", "url": fr["url"], "thumb": "", "credit": fr.get("credit") or "", "license": fr.get("license") or "",
+                            "source": fr.get("source") or "", "what": fr.get("what") or "clip frame", "own_clip": True})
+                scores.append(0)
+            except Exception:  # noqa: BLE001
+                pass
+        pick = (max(range(len(row)), key=lambda k: scores[k]) if (i == 0 and row) else 0) if row else None
+        if row:
+            used.add(row[pick]["title"])
+        cands.append(row)
+        choice.append(pick)
+    prog("making a voice sample")
+    try:
+        sample = " ".join(x["text"] for x in script["lines"][:2])
+        asyncio.run(_say(sample, job.get("voice") or fp.VOICES.get(job.get("lang") or "en", fp.VOICES["en"]), str(work / "voice.mp3"), "-3%"))
+        pics["voice.mp3"] = (work / "voice.mp3").read_bytes()
+    except Exception as e:  # noqa: BLE001
+        log(f"film: voice sample skipped ({str(e)[:80]})")
+    return {"meta": {"script": script, "candidates": cands, "choice": choice}, "pics": pics}
+
+
 def run(job: dict, server: str, headers: dict, ffmpeg: str, llm: tuple, data_dir: pathlib.Path, log, post, tell_failed):
-    """The helper's film job: make it, send it (POST /api/worker/film/<clip>), or tell the server why not."""
+    """The helper's film job: the story (POST /api/worker/film-story/<clip>) or the video (POST /api/worker/film/<clip>),
+    or tell the server why not. Progress goes to the card on the way."""
+    import httpx
+
     cid = job["clip_id"]
     work = data_dir / "films" / f"c{cid}-{int(time.time())}"
+
+    def prog(stage, pct=None):
+        try:
+            httpx.post(f"{server}/api/worker/film-progress/{cid}", headers=headers, json={"stage": stage, "pct": pct}, timeout=20)
+        except Exception:  # noqa: BLE001  (progress is only for the card)
+            pass
+
     try:
         why = ready()
         if why != "1":
             raise RuntimeError(why[2:])
+        if job.get("stage") == "story":
+            log(f"film {cid}: writing the story of “{job.get('topic')}”")
+            res = write_story({**job, "_server": server, "_headers": headers}, work, llm, log, prog)
+            files = [("pics", (name, data, "audio/mpeg" if name.endswith(".mp3") else "image/jpeg")) for name, data in res["pics"].items()]
+            for i in range(3):
+                try:
+                    r = httpx.post(f"{server}/api/worker/film-story/{cid}", headers=headers, timeout=300, files=files,
+                                   data={"meta": json.dumps(res["meta"], ensure_ascii=False)})
+                    break
+                except httpx.TransportError:
+                    if i == 2:
+                        raise
+                    time.sleep(10 * (i + 1))
+            log(f"film {cid}: story sent ({len(res['meta']['script']['lines'])} lines) -> {r.status_code}")
+            return
         log(f"film {cid}: making “{job.get('topic')}” ({job.get('format')})")
-        res = make({**job, "_server": server, "_headers": headers}, work, ffmpeg, llm, log)
+        res = make({**job, "_server": server, "_headers": headers}, work, ffmpeg, llm, log, prog)
+        prog("uploading the film to the server", 100)
         meta = {k: v for k, v in res["meta"].items() if k != "frames"}
         with open(res["video"], "rb") as f:
             r = post(f"{server}/api/worker/film/{cid}", headers, timeout=1800,

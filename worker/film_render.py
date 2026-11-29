@@ -138,8 +138,12 @@ def worker(args):
                            "-r", str(film.fps), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
                            "-threads", "2", "-pix_fmt", "yuv420p", str(out)], stdin=subprocess.PIPE, **HIDE)
     t0 = time.time()
+    prog = pathlib.Path(str(out) + ".prog")  # frames done so far (the helper reads it for the card's "rendering n%")
     for n in range(f0, f1):
         ff.stdin.write(composite(r.frame(n), cap, y0, n / film.fps).tobytes())
+        if (n - f0) % 15 == 14:
+            prog.write_text(str(n - f0 + 1))
+    prog.write_text(str(f1 - f0))
     ff.stdin.close()
     if ff.wait() != 0:
         raise RuntimeError(f"ffmpeg failed for chunk {out}")
@@ -187,7 +191,7 @@ def main():
     k = max(1, min(a.workers or max(1, (os.cpu_count() or 2) - 1), 6, n // 30 or 1))
     work = proj / "out" / "chunks"
     work.mkdir(parents=True, exist_ok=True)
-    for old in work.glob("*.mp4"):
+    for old in list(work.glob("*.mp4")) + list(work.glob("*.prog")):
         old.unlink()
     bounds = [n * i // k for i in range(k + 1)]
     jobs = [(str(proj), rsize, bounds[i], bounds[i + 1], str(work / f"c{i:03d}.mp4"), a.crf - 2, a.ffmpeg, a.captions)

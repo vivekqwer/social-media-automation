@@ -168,7 +168,7 @@ async def auth_gate(request: Request, call_next):
         size = 0
     if path.startswith("/api/worker/"):
         cap = 900 * 1024 * 1024 if path.startswith(("/api/worker/source/", "/api/worker/restore/", "/api/worker/pc-file/", "/api/worker/film/")) \
-            else 30 * 1024 * 1024 if path.startswith(("/api/worker/voice/", "/api/worker/analysis/", "/api/worker/archive-inventory")) \
+            else 30 * 1024 * 1024 if path.startswith(("/api/worker/voice/", "/api/worker/analysis/", "/api/worker/archive-inventory", "/api/worker/film-story/")) \
             else 4 * 1024 * 1024 if path.startswith(("/api/worker/pc-items", "/api/worker/pc-thumb/")) else 64 * 1024
         if size > cap:
             return JSONResponse({"detail": "Too large"}, status_code=413)

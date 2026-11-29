@@ -50,7 +50,7 @@ TOPICS_KEY = "films_topics"  # [{"topic", "dish", "at", "cid"}]
 MODE = "film"
 IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULTS = {"on": True, "shorts_per_week": 3, "long_per_month": 2, "lang": "auto", "voice": "", "dest_id": 0,
-            "hour": 19, "long_hour": 12}
+            "hour": 19, "long_hour": 12, "ask_typed": True, "ask_auto": False}
 REPEAT_DAYS = 90
 BUILD_AHEAD = timedelta(days=3)  # planned at most this long before its publish time
 MIN_AHEAD = timedelta(hours=8)  # ...and at least this long (the helper needs time)
@@ -60,7 +60,13 @@ MAX_TRIES = 3
 GIVE_UP = timedelta(hours=2)
 LATE_DAYS = 7
 HELPER_FRESH = timedelta(minutes=30)
-WAITING = ("wanted", "making")
+WAITING = ("wanted", "making")  # waiting for the helper to make the video
+STORY = ("story_wanted", "story_making")  # waiting for the helper to write the story + find photos (shown before making)
+OPEN = STORY + ("review",) + WAITING  # not made yet
+STAGES = {"story_wanted": "waiting for the helper PC to write the story", "story_making": "writing the story",
+          "review": "story ready — check it and press Make video", "wanted": "waiting for the helper PC",
+          "making": "being made on the helper PC", "made": "made", "approve": "made — watch it, then Upload or Discard",
+          "failed": "failed", "cancelled": "cancelled", "discarded": "discarded"}
 _lock = threading.RLock()
 
 
@@ -95,7 +101,8 @@ def clean(v: dict) -> dict:
             "long_per_month": num(v.get("long_per_month"), 0, 4, 2),
             "lang": v.get("lang") if v.get("lang") in ("auto", "en", "hinglish") else "auto", "voice": voice,
             "dest_id": num(v.get("dest_id"), 0, 10 ** 9, 0), "hour": num(v.get("hour"), 0, 23, 19),
-            "long_hour": num(v.get("long_hour"), 0, 23, 12)}
+            "long_hour": num(v.get("long_hour"), 0, 23, 12), "ask_typed": bool(v.get("ask_typed", True)),
+            "ask_auto": bool(v.get("ask_auto", False))}
 
 
 def settings() -> dict:
@@ -300,22 +307,34 @@ def _frames_for(s, dest_id: int, dish: str) -> list[dict]:
     return out
 
 
-def plan(fmt: str, target: datetime, by: str = "timed", cfg: dict | None = None) -> dict:
+def plan(fmt: str, target: datetime | None, by: str = "timed", cfg: dict | None = None, topic_text: str = "",
+         lang: str = "", ask: bool | None = None) -> dict:
+    """Create a film. topic_text = the owner's own topic (else one is picked). ask = show the story and the finished
+    video first (default from the setting: ask_typed for typed topics, ask_auto for automatic ones). A typed topic that
+    asks first gets its day only when the owner presses Upload (target None)."""
     cfg = cfg or settings()
     now = utcnow()
+    typed = bool((topic_text or "").strip())
+    ask = (cfg["ask_typed"] if typed else cfg["ask_auto"]) if ask is None else bool(ask)
     with SessionLocal() as s:
         did = dest_for(s, cfg)
         if did is None:
             return {"skipped": "connect a YouTube channel first"}
-        topic = pick_topic(now)
+        if typed:
+            tt = re.sub(r"\s+", " ", topic_text).strip()[:120]
+            topic = {"topic": tt[:1].upper() + tt[1:], "dish": fp.dish_of(tt), "why": "typed by you"}
+        else:
+            topic = pick_topic(now)
         if topic is None:
             return {"skipped": f"every topic was used in the last {REPEAT_DAYS} days"}
-        placed = place(s, did, target)
-        if placed.get("skipped"):
-            s.rollback()
-            _note(skipped=f"Film for {_iso(target)[:10]} skipped: {placed['skipped']}", tried=_iso(now))
-            return {"skipped": placed["skipped"]}
-        lang = lang_for(s, did, cfg)
+        placed = {"slot": None, "moved": None}
+        if target is not None:
+            placed = place(s, did, target)
+            if placed.get("skipped"):
+                s.rollback()
+                _note(skipped=f"Film for {_iso(target)[:10]} skipped: {placed['skipped']}", tried=_iso(now))
+                return {"skipped": placed["skipped"]}
+        lang = lang if lang in fp.LANGS else lang_for(s, did, cfg)
         voice = cfg["voice"] or fp.VOICES.get(lang, fp.VOICES["en"])
         seed = fp.SEED_BY_KEY.get(topic["dish"]) or {}
         last = _state().get("last_structure")
@@ -328,13 +347,14 @@ def plan(fmt: str, target: datetime, by: str = "timed", cfg: dict | None = None)
         s.flush()
         est = fp.FORMATS[fmt]["est"]
         c = Clip(project_id=p.id, start=0.0, end=est, aspect=fp.FORMATS[fmt]["aspect"], title=topic["topic"], description="",
-                 tags=[], destination_id=did, autoqueue=True, meta_edited=True, short_cover=False, reframe=False,
+                 tags=[], destination_id=did, autoqueue=not ask, meta_edited=True, short_cover=False, reframe=False,
                  frame_title=False, cta_on=False, credit_on=False, status="draft", error=None, publish_at=placed["slot"],
                  thumb_text=(topic["dish"] or topic["topic"]).upper()[:60],
                  kw={"basis": "film", "film": {"v": 1, "format": fmt, "topic": topic["topic"], "dish": topic["dish"],
                                               "why": topic["why"], "lang": lang, "voice": voice, "structure": structure,
                                               "last_structure": last, "target": _iso(target), "by": by, "at": _iso(now),
-                                              "state": "wanted", "tries": 0, "moved": placed.get("moved"),
+                                              "state": "story_wanted" if ask else "wanted", "ask": ask, "typed": typed,
+                                              "tries": 0, "moved": placed.get("moved"),
                                               "frames": _frames_for(s, did, topic["dish"])}})
         s.add(c)
         s.commit()
@@ -349,7 +369,7 @@ def plan(fmt: str, target: datetime, by: str = "timed", cfg: dict | None = None)
     except Exception:  # noqa: BLE001
         pass
     return {"cid": cid, "topic": topic["topic"], "format": fmt, "publish_at": _iso(placed["slot"]), "moved": placed.get("moved"),
-            "structure": structure}
+            "structure": structure, "ask": ask}
 
 
 def films_due(now: datetime | None = None) -> dict:
@@ -362,7 +382,7 @@ def films_due(now: datetime | None = None) -> dict:
     with SessionLocal() as s:
         for c in films(s):
             f = c.kw["film"]
-            if f.get("state") in WAITING and c.status == "draft" and c.publish_at and c.publish_at - now < GIVE_UP:
+            if f.get("state") in OPEN and c.status == "draft" and c.publish_at and c.publish_at - now < GIVE_UP:
                 c.status, c.autoqueue, c.publish_at = "failed", False, None
                 c.error = "Film not made in time (is the helper PC on and ready for films?). Its day went back to the Shorts."
                 c.kw = {**c.kw, "film": {**f, "state": "failed"}}
@@ -398,7 +418,7 @@ def cancel_waiting(why: str) -> int:
     n = 0
     with SessionLocal() as s:
         for c in films(s):
-            if c.kw["film"].get("state") in WAITING and c.status == "draft" and c.youtube_id is None:
+            if c.kw["film"].get("state") in OPEN and c.status == "draft" and c.youtube_id is None:
                 c.status, c.error, c.autoqueue, c.publish_at = "failed", why, False, None
                 c.kw = {**c.kw, "film": {**c.kw["film"], "state": "cancelled"}}
                 n += 1
@@ -431,7 +451,9 @@ def helper_ready() -> tuple[bool, str]:
 
 
 def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
-    """At most one film job, to a helper that says it can make films; never while another film is being made."""
+    """At most one film job, to a helper that says it can make films; never while another film is being made.
+    Two stages: "story" (write the story, find photo choices, a voice sample: shown to the owner first when the film
+    asks) and "make" (the video; with the owner's edited story and photo picks when there are some)."""
     note_helper(film_header)
     if film_header and film_header.startswith("busy:"):  # still making one: keep its lease, offer nothing else
         try:
@@ -440,35 +462,46 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
             return []
         with SessionLocal() as s:
             c = s.get(Clip, busy)
-            if c is not None and is_film(c) and c.kw["film"].get("state") == "making" and c.kw["film"].get("worker") == wid:
+            if c is not None and is_film(c) and c.kw["film"].get("state") in ("making", "story_making") \
+                    and c.kw["film"].get("worker") == wid:
                 c.kw = {**c.kw, "film": {**c.kw["film"], "lease": _iso(now)}}
                 s.commit()
         return []
     if film_header != "1" or not allowed():
         return []
     with SessionLocal() as s:
-        rows = [c for c in films(s) if c.status == "draft" and c.kw["film"].get("state") in WAITING]
+        rows = [c for c in films(s) if c.status == "draft" and c.kw["film"].get("state") in STORY + WAITING]
         for c in rows:
             f = c.kw["film"]
             lease = _dt(f.get("lease"))
-            if f.get("state") == "making" and lease and now - lease < LEASE:
+            if f.get("state") in ("making", "story_making") and lease and now - lease < LEASE:
                 return []  # one film at a time
-        rows.sort(key=lambda c: (c.publish_at or now, c.id))
+        # a story the owner is waiting for first (it takes minutes), then by publish time
+        rows.sort(key=lambda c: (0 if c.kw["film"].get("state") in STORY else 1, c.publish_at or now, c.id))
         for c in rows:
             f = dict(c.kw["film"])
+            story = f.get("state") in STORY
             if int(f.get("tries") or 0) >= MAX_TRIES:
                 c.status, c.autoqueue, c.publish_at = "failed", False, None
                 c.error = f"The helper PC could not make this film ({MAX_TRIES} tries): " + (f.get("error") or "unknown error")
                 c.kw = {**c.kw, "film": {**f, "state": "failed"}}
                 continue
-            f.update(state="making", lease=_iso(now), tries=int(f.get("tries") or 0) + 1, worker=wid)
+            f.update(state="story_making" if story else "making", lease=_iso(now), tries=int(f.get("tries") or 0) + 1,
+                     worker=wid, progress={"stage": "starting on the helper PC", "pct": None, "at": _iso(now)})
             c.kw = {**c.kw, "film": f}
             s.commit()
             frames = [{"url": f"/api/worker/film-frame/{c.id}/{i}", **{k: x[k] for k in ("what", "credit", "license", "source")}}
                       for i, x in enumerate(f.get("frames") or [])]
-            return [{"type": "film", "clip_id": c.id, "topic": f["topic"], "dish": f.get("dish"), "format": f["format"],
-                     "lang": f["lang"], "voice": f["voice"], "structure": f.get("structure"),
-                     "last_structure": f.get("last_structure"), "frames": frames}]
+            job = {"type": "film", "stage": "story" if story else "make", "clip_id": c.id, "topic": f["topic"],
+                   "dish": f.get("dish"), "format": f["format"], "lang": f["lang"], "voice": f["voice"],
+                   "structure": f.get("structure"), "last_structure": f.get("last_structure"), "frames": frames}
+            d = f.get("draft") or {}
+            if not story and d.get("script"):  # the owner's checked story and photo picks
+                cands = d.get("candidates") or []
+                job["script"] = d["script"]
+                job["photos"] = [(cands[i][k] if (k is not None and i < len(cands) and 0 <= k < len(cands[i])) else None)
+                                 for i, k in enumerate(d.get("choice") or [])]
+            return [job]
         s.commit()
     return []
 
@@ -479,14 +512,204 @@ def failed(cid: int, error: str) -> dict:
         if c is None or not is_film(c):
             return {"ok": False}
         f = dict(c.kw["film"])
-        if f.get("state") != "making":
+        if f.get("state") not in ("making", "story_making"):
             return {"ok": True, "ignored": True}
-        f.update(state="wanted", lease=None, error=(error or "")[:300])
+        f.update(state="story_wanted" if f["state"] == "story_making" else "wanted", lease=None, error=(error or "")[:300],
+                 progress={"stage": "failed, trying again: " + (error or "")[:120], "pct": None, "at": _iso(utcnow())})
         if int(f.get("tries") or 0) >= MAX_TRIES:
             f["state"] = "failed"
             c.status, c.autoqueue, c.publish_at = "failed", False, None
             c.error = f"The helper PC could not make this film ({MAX_TRIES} tries): {(error or '')[:300]}"
         c.kw = {**c.kw, "film": f}
+        s.commit()
+    return {"ok": True}
+
+
+def progress(cid: int, stage: str, pct) -> dict:
+    """What the helper is doing right now (shown on the card): writing the story, finding photos, voice, rendering n%."""
+    with SessionLocal() as s:
+        c = s.get(Clip, cid)
+        if c is None or not is_film(c) or c.kw["film"].get("state") not in ("making", "story_making"):
+            return {"ok": False}
+        try:
+            pct = None if pct is None else max(0, min(100, int(pct)))
+        except (TypeError, ValueError):
+            pct = None
+        c.kw = {**c.kw, "film": {**c.kw["film"], "lease": _iso(utcnow()),
+                                 "progress": {"stage": str(stage or "")[:120], "pct": pct, "at": _iso(utcnow())}}}
+        s.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- the story first (the owner checks it before making)
+FREE_RE = re.compile(r"public domain|^pd\b|^pd-|cc0|cc[- ]by(?!.*\bnc\b)(?!.*\bnd\b)", re.I)
+
+
+def story_dir(cid: int) -> Path:
+    return Path(DATA_DIR) / "clips" / str(cid) / "story"
+
+
+def _normal_line(x: dict, old: dict | None, lang: str) -> dict:
+    """An edited line, checked like the AI's (3-34 words, no link, no Devanagari in Hinglish)."""
+    text = fp._clean_text(x.get("text"))
+    nw = len(text.split())
+    if nw < 3 or nw > 34 or re.search(r"https?://|www\.", text) or (lang == "hinglish" and fp.DEVANAGARI.search(text)):
+        raise ValueError(f"Line “{text[:40]}”: 3-34 words, no links" + (", Roman letters only" if lang == "hinglish" else "") + ".")
+    base = dict(old or {})
+    typed = fp._typed(x.get("typed") if x.get("typed") is not None else base.get("typed"), text)
+    same = text == (old or {}).get("text")
+    base.update(text=text, typed=typed, key=fp._key_word(text, typed), year=fp._year(text),
+                place=base.get("place", "") if same else fp.find_place(text))
+    if not same:
+        base.pop("camera", None)
+        base.pop("sound", None)
+    return base
+
+
+def deliver_story(cid: int, meta_raw: str, files: dict) -> dict:
+    """The helper wrote the story and found photo choices: kept for the owner to check (state "review"), or made at
+    once when this film does not ask first."""
+    try:
+        meta = json.loads(meta_raw or "{}")
+    except ValueError:
+        raise Refused("the story is not readable")
+    script = meta.get("script") if isinstance(meta.get("script"), dict) else None
+    if not script or not isinstance(script.get("lines"), list) or not script["lines"]:
+        raise Refused("no story was sent")
+    cands = meta.get("candidates") if isinstance(meta.get("candidates"), list) else []
+    clean_c = []
+    for row in cands[:30]:
+        good = []
+        for d in (row or [])[:4]:
+            if not isinstance(d, dict):
+                continue
+            if not d.get("own_clip") and not FREE_RE.search(str(d.get("license") or "")):
+                continue  # a non-free picture is never offered
+            good.append({k: str(d.get(k) or "")[:400] for k in ("title", "url", "thumb", "credit", "license", "license_url", "source", "what")}
+                        | {"w": int(d.get("w") or 0), "h": int(d.get("h") or 0), "own_clip": bool(d.get("own_clip")),
+                           "pic": str(d.get("pic") or "")[:20]})
+        clean_c.append(good)
+    with SessionLocal() as s:
+        c = s.get(Clip, cid)
+        if c is None or not is_film(c):
+            raise LookupError("not a film")
+        f = dict(c.kw["film"])
+        if f.get("state") not in STORY:
+            raise LookupError(f"no story was asked for ({f.get('state')})")
+        sd = story_dir(cid)
+        sd.mkdir(parents=True, exist_ok=True)
+        for name, data in (files or {}).items():
+            if re.fullmatch(r"(p\d{1,2}_\d|voice)\.(jpg|mp3)", name) and len(data) < 3 * 1024 * 1024:
+                (sd / name).write_bytes(data)
+        lines = script["lines"][:30]
+        clean_c = (clean_c + [[]] * len(lines))[:len(lines)]
+        choice = [0 if clean_c[i] else None for i in range(len(lines))]
+        if isinstance(meta.get("choice"), list):
+            for i, k in enumerate(meta["choice"][:len(lines)]):
+                if isinstance(k, int) and 0 <= k < len(clean_c[i]):
+                    choice[i] = k
+        words = sum(len(str(x.get("text", "")).split()) for x in lines)
+        draft = {"script": {**script, "lines": lines}, "candidates": clean_c, "choice": choice,
+                 "est": round(words / 2.5 + 0.32 * len(lines) + 2.7, 1), "voice_ok": (sd / "voice.mp3").exists(),
+                 "at": _iso(utcnow())}
+        f.update(draft=draft, lease=None, state="review" if f.get("ask") else "wanted", tries=0,
+                 progress={"stage": "story ready" if f.get("ask") else "story ready, making the video", "pct": None,
+                           "at": _iso(utcnow())})
+        c.kw = {**c.kw, "film": f}
+        s.commit()
+        return {"ok": True, "state": f["state"]}
+
+
+def save_draft(cid: int, lines: list | None, choice: list | None, action: str) -> dict:
+    """The owner's edits of a story in review: line texts, photo picks (-1 = no photo); then make / rewrite / save."""
+    with SessionLocal() as s:
+        c = s.get(Clip, cid)
+        if c is None or not is_film(c):
+            raise LookupError("not a film")
+        f = dict(c.kw["film"])
+        if f.get("state") != "review":
+            raise ValueError("This story is not waiting for you any more.")
+        d = dict(f.get("draft") or {})
+        old = list((d.get("script") or {}).get("lines") or [])
+        if lines is not None:
+            if not 2 <= len(lines) <= 30:
+                raise ValueError("A story needs 2 to 30 lines.")
+            new = [_normal_line(x if isinstance(x, dict) else {"text": x}, old[i] if i < len(old) else None, f.get("lang") or "en")
+                   for i, x in enumerate(lines)]
+            d["script"] = fp.annotate({**(d.get("script") or {}), "lines": new})
+            d["candidates"] = (list(d.get("candidates") or []) + [[]] * len(new))[:len(new)]
+            d["choice"] = (list(d.get("choice") or []) + [None] * len(new))[:len(new)]
+            words = sum(len(x["text"].split()) for x in new)
+            d["est"] = round(words / 2.5 + 0.32 * len(new) + 2.7, 1)
+        if choice is not None:
+            ch = list(d.get("choice") or [])
+            cands = d.get("candidates") or []
+            for i, k in enumerate(choice[:len(ch)]):
+                n = len(cands[i]) if i < len(cands) else 0
+                try:
+                    k = None if k is None else int(k)
+                except (TypeError, ValueError):
+                    continue
+                ch[i] = None if (k is None or k < 0) else (k if k < n else ch[i])
+            d["choice"] = ch
+        f["draft"] = d
+        if action == "make":
+            f.update(state="wanted", tries=0, lease=None, progress={"stage": "waiting for the helper PC", "pct": None, "at": _iso(utcnow())})
+        elif action == "rewrite":
+            f.update(state="story_wanted", tries=0, lease=None, draft=None,
+                     progress={"stage": "writing a new story", "pct": None, "at": _iso(utcnow())})
+        c.kw = {**c.kw, "film": f}
+        s.commit()
+        return {"ok": True, "state": f["state"]}
+
+
+def first_slot(s, c, cfg: dict, now: datetime) -> dict:
+    """The day an approved film goes up: the next film day of its format still free (at least an hour away)."""
+    f = c.kw["film"]
+    taken = {x.kw["film"].get("target") for x in films(s) if x.id != c.id and x.publish_at}
+    for t in targets(cfg, f["format"], now, NOW_AHEAD, ahead=timedelta(hours=1)):
+        if _iso(t) not in taken:
+            return place(s, c.destination_id, t)
+    return place(s, c.destination_id, (now + timedelta(hours=3)).replace(minute=0, second=0, microsecond=0))
+
+
+def approve(cid: int) -> dict:
+    """The owner watched the finished film and pressed Upload: it gets its day (if it has none) and joins the line."""
+    now = utcnow()
+    cfg = settings()
+    with SessionLocal() as s:
+        c = s.get(Clip, cid)
+        if c is None or not is_film(c):
+            raise LookupError("not a film")
+        f = dict(c.kw["film"])
+        if f.get("state") != "approve" or c.status not in ("rendered", "queued"):
+            raise ValueError("This film is not waiting for your OK.")
+        if not c.publish_at or c.publish_at < now + timedelta(minutes=30):
+            c.publish_at = None
+            s.flush()
+            placed = first_slot(s, c, cfg, now)
+            if placed.get("skipped"):
+                s.rollback()
+                raise ValueError("No day for it: " + placed["skipped"])
+            c = s.get(Clip, cid)
+            c.publish_at = placed["slot"]
+            f["target"] = _iso(placed["slot"])
+        f.update(state="made", approved_at=_iso(now))
+        c.kw = {**c.kw, "film": f}
+        c.autoqueue, c.status, c.error = True, "queued", None
+        s.commit()
+        return {"ok": True, "publish_at": _iso(c.publish_at)}
+
+
+def discard(cid: int) -> dict:
+    with SessionLocal() as s:
+        c = s.get(Clip, cid)
+        if c is None or not is_film(c):
+            raise LookupError("not a film")
+        if c.youtube_id or c.status in ("uploading", "uploaded"):
+            raise ValueError("This film is already on YouTube.")
+        c.status, c.error, c.autoqueue, c.publish_at = "failed", "Discarded by you.", False, None
+        c.kw = {**c.kw, "film": {**c.kw["film"], "state": "discarded"}}
         s.commit()
     return {"ok": True}
 
@@ -628,13 +851,14 @@ def deliver(cid: int, file, meta_raw: str) -> dict:
         desc = film_description(script, photos, fmt, dish)
         tags = film_tags(dish or f["topic"], f["topic"])
         hook_text = ((script.get("lines") or [{}])[0].get("typed") or dish or f["topic"]).upper()[:60]
-        f.update(state="made", lease=None, made_at=_iso(utcnow()), photos=photos, script=script,
+        f.update(state="approve" if f.get("ask") else "made", lease=None, made_at=_iso(utcnow()), photos=photos, script=script,
                  timing=meta.get("timing") if isinstance(meta.get("timing"), dict) else None,
                  structure=script.get("structure") or f.get("structure"), story=str(meta.get("story") or script.get("story") or "")[:500],
                  render_s=meta.get("render_s"), total_s=meta.get("total_s"), review=meta.get("review"), seconds=round(secs, 2),
                  source=script.get("source"), size=meta.get("size"))
         c.kw = {**c.kw, "film": f}
         c.end, c.title, c.description, c.tags, c.thumb_text = round(secs, 2), title, desc, tags, hook_text
+        c.autoqueue = not f.get("ask")  # asked first: it waits as "rendered" for Upload / Discard
         p.title, p.description, p.tags, p.duration = title, desc, tags, round(secs, 2)
         s.commit()
     if str(script.get("topic") or "").startswith("The stories of"):  # a long film of three stories: none of them again soon
@@ -668,10 +892,10 @@ def run(cid: int):
         if not src.exists():  # not made yet. "Retry failed" / "render again" set it to rendering: back to waiting
             if c.status == "rendering":
                 f = dict(c.kw["film"])
-                if f.get("state") not in WAITING:
+                if f.get("state") not in OPEN:
                     f.update(state="wanted", tries=0, lease=None)
                 c.kw = {**c.kw, "film": f}
-                c.status, c.error, c.autoqueue = "draft", None, True
+                c.status, c.error, c.autoqueue = "draft", None, not f.get("ask")
                 s.commit()
             return
         res = s.execute(update(Clip).where(Clip.id == cid, Clip.status.notin_(["uploading", "uploaded", "held"]))
@@ -701,7 +925,8 @@ def run(cid: int):
             if not (work / "out.mp4").exists():
                 shutil.copyfile(work / "body.mp4", work / "out.mp4")
             extra["sub_anim_v"] = c.sub_anim_v
-            final, error = ("queued" if (c.autoqueue and c.title and c.description and c.publish_at) else "rendered"), None
+            final, error = ("queued" if (c.autoqueue and c.title and c.description and c.publish_at
+                                           and c.kw["film"].get("state") != "approve") else "rendered"), None
         except Exception as e:  # noqa: BLE001
             final, error = "failed", f"The film could not be finished: {str(e)[:300]}"
             extra["output_path"] = None
@@ -748,8 +973,58 @@ def status() -> dict:
                                  "structure": (fp.STRUCTURES.get(f.get("structure") or "") or {}).get("name"),
                                  "error": c.error, "youtube_id": c.youtube_id, "tries": f.get("tries"),
                                  "video": f"/api/clips/{c.id}/video" if has_video else None,
-                                 "story": bool(f.get("script"))})
+                                 "story": bool(f.get("script") or f.get("draft")), "ask": bool(f.get("ask")),
+                                 "typed": bool(f.get("typed")), "stage": STAGES.get(f.get("state") or "", f.get("state")),
+                                 "progress": f.get("progress") if f.get("state") in ("making", "story_making") else None,
+                                 "review": f.get("state") == "review", "approve": f.get("state") == "approve"})
     return out
+
+
+def new_typed(topic: str, fmt: str = "short", lang: str = "") -> dict:
+    """The owner typed a topic: a film about it. With "Ask me before making" (ask_typed) the story comes back to the
+    card first and the finished film waits for Upload; without it, it is made and scheduled like an automatic one."""
+    topic = re.sub(r"\s+", " ", topic or "").strip()
+    if len(topic) < 3 or len(topic) > 120 or not re.search(r"[A-Za-z\u0900-\u097F]{3}", topic):
+        raise ValueError("Type a food topic of 3-120 characters, e.g. “the story of biryani”.")
+    cfg = settings()
+    fmt = fmt if fmt in fp.FORMATS else "short"
+    if cfg["ask_typed"]:
+        return plan(fmt, None, "typed", cfg, topic_text=topic, lang=lang, ask=True)
+    now = utcnow()
+    with SessionLocal() as s:
+        taken = {c.kw["film"].get("target") for c in films(s)}
+    t = next((x for x in targets(cfg, fmt, now, NOW_AHEAD, ahead=timedelta(hours=6)) if _iso(x) not in taken),
+             (now + timedelta(days=1)).replace(minute=0, second=0, microsecond=0))
+    return plan(fmt, t, "typed", cfg, topic_text=topic, lang=lang, ask=False)
+
+
+def draft_view(cid: int) -> dict:
+    """Everything the card shows before a film is made: the one-line story, every line with what the camera shows,
+    its photo choices (thumbnail, credit, licence), the key word and the sound, the estimated length, a voice sample."""
+    with SessionLocal() as s:
+        c = s.get(Clip, cid)
+        if c is None or not is_film(c):
+            raise LookupError("not a film")
+        f = c.kw["film"]
+    d = f.get("draft") or {}
+    sc = d.get("script") or {}
+    sd = story_dir(cid)
+    rows = []
+    for i, x in enumerate(sc.get("lines") or []):
+        cands = (d.get("candidates") or [])[i] if i < len(d.get("candidates") or []) else []
+        rows.append({"i": i, "text": x.get("text", ""), "typed": x.get("typed", ""), "key": x.get("key", ""),
+                     "beat": x.get("beat", ""), "camera": x.get("shows") or x.get("camera", ""), "sound": x.get("sound", ""),
+                     "place": x.get("place", ""), "choice": (d.get("choice") or [None] * 99)[i] if i < len(d.get("choice") or []) else None,
+                     "photos": [{"k": k, "thumb": f"/api/films/{cid}/photo/{i}/{k}" if (sd / f"p{i}_{k}.jpg").exists() else None,
+                                 "what": p.get("what") or p.get("title", "")[5:80], "credit": p.get("credit", ""),
+                                 "license": p.get("license", ""), "source": p.get("source", ""), "own_clip": p.get("own_clip")}
+                                for k, p in enumerate(cands)]})
+    return {"id": cid, "state": f.get("state"), "stage": STAGES.get(f.get("state") or "", f.get("state")),
+            "progress": f.get("progress"), "topic": f.get("topic"), "format": f.get("format"), "lang": f.get("lang"),
+            "voice": f.get("voice"), "title": sc.get("title"), "story": sc.get("story", ""),
+            "structure": (fp.STRUCTURES.get(sc.get("structure") or "") or {}).get("name", ""), "source": sc.get("source"),
+            "est": d.get("est"), "voice_url": f"/api/films/{cid}/voice" if (sd / "voice.mp3").exists() else None,
+            "lines": rows, "ask": bool(f.get("ask"))}
 
 
 def story(cid: int, prompts: bool) -> dict:
@@ -787,6 +1062,20 @@ def router():
     class FailIn(BaseModel):
         error: str = ""
 
+    class TypedIn(BaseModel):
+        topic: str = ""
+        format: str = "short"
+        lang: str = ""
+
+    class DraftIn(BaseModel):
+        lines: list | None = None
+        choice: list | None = None
+        action: str = "save"
+
+    class ProgressIn(BaseModel):
+        stage: str = ""
+        pct: float | None = None
+
     def _helper(request: Request) -> int:
         from . import workers
 
@@ -820,6 +1109,99 @@ def router():
         if res.get("skipped"):
             raise HTTPException(409, res["skipped"])
         return {**res, "status": status()}
+
+    @r.post("/api/films/draft")
+    def films_typed(body: TypedIn):
+        from . import acl
+
+        acl.need("clips.create")
+        if not allowed():
+            raise HTTPException(403, acl.message(PERM))
+        try:
+            res = new_typed(body.topic, body.format, body.lang)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if res.get("skipped"):
+            raise HTTPException(409, res["skipped"])
+        return {**res, "status": status()}
+
+    @r.get("/api/films/{cid}/draft")
+    def films_draft(cid: int):
+        try:
+            return draft_view(cid)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+
+    @r.post("/api/films/{cid}/draft")
+    def films_draft_save(cid: int, body: DraftIn):
+        if body.action not in ("save", "make", "rewrite"):
+            raise HTTPException(400, "action: save, make or rewrite")
+        try:
+            save_draft(cid, body.lines, body.choice, body.action)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return draft_view(cid)
+
+    @r.get("/api/films/{cid}/photo/{i}/{k}")
+    def films_photo(cid: int, i: int, k: int):
+        p = story_dir(cid) / f"p{int(i)}_{int(k)}.jpg"
+        if not p.exists():
+            raise HTTPException(404, "No such picture")
+        return FileResponse(p, media_type="image/jpeg")
+
+    @r.get("/api/films/{cid}/voice")
+    def films_voice(cid: int):
+        p = story_dir(cid) / "voice.mp3"
+        if not p.exists():
+            raise HTTPException(404, "No voice sample")
+        return FileResponse(p, media_type="audio/mpeg")
+
+    @r.post("/api/films/{cid}/approve")
+    def films_approve(cid: int):
+        from . import acl
+
+        acl.need("clips.approve")
+        try:
+            return {**approve(cid), "status": status()}
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @r.post("/api/films/{cid}/discard")
+    def films_discard(cid: int):
+        from . import acl
+
+        acl.need("clips.discard")
+        try:
+            return {**discard(cid), "status": status()}
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @r.post("/api/worker/film-story/{cid}")
+    async def worker_film_story(cid: int, request: Request):
+        _helper(request)
+        form = await request.form()
+        files = {}
+        for key, v in form.multi_items():
+            if key == "pics" and hasattr(v, "read"):
+                files[str(v.filename or "")] = await v.read()
+        try:
+            return deliver_story(cid, str(form.get("meta") or "{}"), files)
+        except Refused as e:
+            failed(cid, str(e))
+            raise HTTPException(422, str(e))
+        except LookupError as e:
+            raise HTTPException(409, str(e))
+
+    @r.post("/api/worker/film-progress/{cid}")
+    def worker_film_progress(cid: int, body: ProgressIn, request: Request):
+        _helper(request)
+        return progress(cid, body.stage, body.pct)
 
     @r.get("/api/films/{cid}/story")
     def films_story(cid: int, prompts: int = Query(0)):
