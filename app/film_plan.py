@@ -723,7 +723,8 @@ def scene_plan(script: dict, timing: dict, meta: dict, fmt: str, seed: int = 7, 
             side_ = "right" if room_r >= lw or room_r >= room_l else "left"
             if max(room_r, room_l) < lw:  # a long name near the middle: smaller letters
                 lsz = max(36, lsz * max(room_r, room_l) / lw)
-            items.append({"cls": "MapPin", "args": {"x": mx, "y": my, "label": line["place"].upper(), "t_in": max(L + 0.2, hit - 0.1),
+            items.append({"cls": "MapPin", "args": {"x": mx, "y": my, "label": line["place"].upper(), "t_in": max(L + 0.15, word_time(sg, line["place"]) - 0.1
+                                                    if line["place"].lower() in line["text"].lower() else L + 0.3),
                                                     "label_side": side_, "size": k_pin, "label_size": round(lsz)}})
             if typed and typed.upper() != line["place"].upper():
                 put([typed], _fit(typed, 400 if vertical else 360, maxw), L + 0.1, "plain")
