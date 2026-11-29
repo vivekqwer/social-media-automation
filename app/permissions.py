@@ -37,7 +37,7 @@ TEMPLATES = [  # always English (owner's choice); three versions so the mails ar
      "reply here and I'll do it straight away.\n\nThanks,\n{sign}"),
     ("About your video \"{video}\"",
      "Hi {name},\n\nI just watched \"{video}\" and really enjoyed it. I have a small YouTube channel where I post "
-     "{about} Shorts.\n\nCould I use short clips (30-40 seconds) from your videos? Every clip would carry your name and a link "
+     "{about} Shorts.\n\nCould I use short clips (about 20 seconds) from your videos? Every clip would carry your name and a link "
      "to the original video, so people can find your channel.\n\nA simple yes or no is fine. If you say no, I won't use "
      "anything, and you can ask me to remove a clip at any time.\n\nThank you,\n{sign}"),
     ("A small request",
@@ -59,9 +59,12 @@ def _clean_title(t: str) -> str:
     return (t[:60].rsplit(" ", 1)[0] if len(t) > 60 else t) or "aapki latest video"
 
 
-def compose(name: str, video_title: str, cid: str) -> tuple[str, str]:
-    """(subject, body) — the template is picked from the channel id, so each creator gets one version, always the same."""
-    sign, about = mail_identity()
+def compose(name: str, video_title: str, cid: str, about: str | None = None) -> tuple[str, str]:
+    """(subject, body) — the template is picked from the channel id, so each creator gets one version, always the same.
+    about: the kind of channel for this creator (creators found for a niche: e.g. "Indian street food"), else the
+    account's own setting."""
+    sign, about0 = mail_identity()
+    about = (about or "").strip() or about0
     subj, body = TEMPLATES[sum(map(ord, cid)) % len(TEMPLATES)]
     video = _clean_title(video_title)
     if video == "aapki latest video":  # nothing usable in the title
@@ -162,9 +165,14 @@ def submit_once(fn):
 
 
 def refresh_inbox() -> list[dict]:
-    """Add today's creators of popular non-CC videos (max 5 new a day) and tell the owner on Telegram."""
-    from . import strikes, youtube
+    """Add today's creators of popular non-CC videos (max 5 new a day) and tell the owner on Telegram.
+    A channel with a niche (switch "creators.discover"): only creators of that niche, most viewed first, India first
+    (app/creator_discovery.py)."""
+    from . import creator_discovery, strikes, youtube
     from .competitors import overview, trending
+
+    if creator_discovery.niche_now():
+        return creator_discovery.daily()
 
     candidates = []  # YouTube is read before the list is locked
     try:
@@ -272,8 +280,10 @@ def lookup_emails(channel_ids: list[str]) -> dict:
     return out
 
 
-def add_creator(cid: str, name: str, video_id: str, video_title: str, views: int, email: str = "") -> dict:
-    """Put a creator in the inbox (from the viral picks) with a ready mail about this exact video."""
+def add_creator(cid: str, name: str, video_id: str, video_title: str, views: int, email: str = "",
+                extra: dict | None = None) -> dict:
+    """Put a creator in the inbox (from the viral picks, or niche discovery: app/creator_discovery.py) with a ready
+    mail about this exact video. extra: fields kept on a NEW creator (niche, dest_id, found_by, mail_about)."""
     from . import creator_email as ce
 
     known = _desc_trust.pop((tenant.current(), cid), None)
@@ -288,7 +298,9 @@ def add_creator(cid: str, name: str, video_id: str, video_title: str, views: int
             c = d[cid] = {"channel_id": cid, "name": name, "url": f"https://www.youtube.com/channel/{cid}", "video_id": video_id,
                           "video_title": video_title, "views": views, "status": "new", "added": utcnow().strftime("%Y-%m-%d"),
                           "added_at": _now_iso(), "email_checked": True}
-            c["subject"], c["message"] = compose(name, video_title, cid)
+            if extra:
+                c.update({k: v for k, v in extra.items() if k not in c})
+            c["subject"], c["message"] = compose(name, video_title, cid, c.get("mail_about"))
         if email and not c.get("email"):
             c["email"], c["email_from"], c["email_trust"] = email, "their channel description", trust
         _save(d)
@@ -732,7 +744,8 @@ def rewrite_unsent() -> int:
         n = 0
         for c in d.values():
             if not c.get("mailed") and not c.get("edited") and not c.get("sending") and c["status"] in ("new", "asked"):
-                c["subject"], c["message"] = compose(c.get("name", ""), c.get("video_title", ""), c["channel_id"])
+                c["subject"], c["message"] = compose(c.get("name", ""), c.get("video_title", ""), c["channel_id"],
+                                                     c.get("mail_about"))
                 n += 1
         _save(d)
         return n
@@ -1008,6 +1021,17 @@ def daily_summary() -> str | None:
     return text
 
 
+def _post_times() -> tuple[str, int]:
+    """The copy's public posts a day (My channels → posts per day), else the old two a day."""
+    try:
+        v = json.loads(get_setting("posts_per_day") or "{}")
+    except (TypeError, ValueError):
+        v = {}
+    if isinstance(v, dict) and v.get("times"):
+        return str(v["times"]), int(v.get("tz_offset") if v.get("tz_offset") is not None else -330)
+    return "10:00, 18:00", -330
+
+
 def grant_from_reply(cid: str) -> dict:
     c = _load().get(cid)
     if not c or not c.get("reply"):
@@ -1031,7 +1055,7 @@ def grant(cid: str, proof: str) -> dict:
     if not acl.allowed("source.channel"):  # a yes becomes a channel source: that kind must be allowed for the account
         raise ValueError(acl.message("source.channel"))
     with SessionLocal() as s:
-        dest = main_destination(s)
+        dest = (s.get(Destination, int(c["dest_id"])) if str(c.get("dest_id") or "").isdigit() else None)             or main_destination(s)  # a creator found for a channel's niche feeds that channel
         if not dest:
             raise ValueError("Connect your YouTube channel first.")
         existing = s.query(Channel).filter(Channel.resolved_url == c["url"]).first()
@@ -1039,14 +1063,20 @@ def grant(cid: str, proof: str) -> dict:
         if not existing and cap is not None and acl.source_count() >= cap:
             raise ValueError(f"Your account can have {cap} source(s) and they are all used. Delete one first, "
                              "or ask the person who gave you access for more.")
+        times, tz = _post_times()
         if existing:
             existing.mode, existing.permission_note, existing.auto = "permission", proof, True
+            existing.pick = existing.pick or "popular"
             src_id = existing.id
         else:
+            from .tuneups import NEW_LEN
+
+            # pick "popular": their most viewed recent videos first, on topic for the channel's niche
+            # (creator_discovery.popular_video_ids); clip length and upload times as the channel's other sources
             ch = Channel(kind="channel", query=c["url"], resolved_url=c["url"], name=c["name"], mode="permission",
-                         permission_note=proof, auto=True, videos_per_run=2, clips_per_video=1, clip_len=20, aspect="9:16",
-                         gap_hours=12, destination_id=dest.id, review_first=False, captions=True, post_times="10:00, 18:00",
-                         tz_offset=-330)
+                         permission_note=proof, auto=True, videos_per_run=2, clips_per_video=1, clip_len=NEW_LEN,
+                         aspect="9:16", gap_hours=12, destination_id=dest.id, review_first=False, captions=True,
+                         post_times=times, tz_offset=tz, pick="popular")
             s.add(ch)
             s.flush()
             src_id = ch.id

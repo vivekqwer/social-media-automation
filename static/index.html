@@ -309,6 +309,10 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
           <div class="tw" id="id-out"></div></div>
         <div class="card" style="margin-bottom:16px"><div class="ch"><div><h3>Permission inbox</h3><p>Creators of popular videos you may not reuse yet. Their public e-mail is looked up by itself (channel description, their recent videos, their own website). Send the ready message, or let it go out by itself. Replies are read every 15 minutes: a plain yes starts their clips (with credit), a plain no is marked “Said no”, anything else waits for you at the top of this list.</p></div><div class="row"><button class="btn outline sm" id="pm-emails">Find emails</button><button class="btn outline sm" id="pm-find">Find creators now</button></div></div>
           <div class="cb" id="pm-auto-box" style="padding-bottom:0"><label class="row" style="gap:10px;font-weight:500;flex-wrap:nowrap"><span class="switch"><input type="checkbox" id="pm-auto"><i></i></span><span>Send permission mails by themselves</span></label><div class="mut sm" id="pm-auto-hint" style="margin-top:6px"></div></div>
+          <div class="cb mut sm hide" id="pm-disc" style="padding-bottom:0"></div>
+          <div class="cb hide" id="pm-seed-box" style="padding-bottom:0"><details><summary class="sm" style="cursor:pointer;font-weight:500">Super Admin: add famous creators</summary>
+            <textarea id="pm-seed" rows="4" style="width:100%;margin:6px 0" placeholder="Channel links or @handles, one per line"></textarea>
+            <div class="row" style="gap:6px"><button class="btn sm" id="pm-seed-go">Add to the inbox</button><button class="btn outline sm" id="pm-disc-go">Find 25 creators of the niche now</button></div><div class="mut sm" id="pm-seed-out" style="margin-top:6px"></div></details></div>
           <div class="cb" id="pm-list"></div></div>
         <div class="card"><div class="ch"><div><h3>Trending in India</h3><p>YouTube's trending list, updated every 6 hours.</p></div><select id="id-cat" style="width:auto"><option value="">All</option><option value="26">Howto &amp; Style (food, recipes)</option><option value="22">People &amp; Blogs</option><option value="24">Entertainment</option><option value="23">Comedy</option><option value="10">Music</option><option value="20">Gaming</option></select></div>
           <div class="tw" id="id-trend"></div></div>
@@ -949,9 +953,18 @@ async function loadPerms(){
   $$('[data-pmno]').forEach(b=>b.onclick=()=>once(async()=>{await api(`/api/permissions/${b.dataset.pmno}/mark/declined`,'POST');loadPerms()}));
   $$('[data-pmask]').forEach(b=>b.onclick=()=>once(async()=>{await api(`/api/permissions/${b.dataset.pmask}/mark/asked`,'POST');loadPerms()}));
   $$('[data-pmskip]').forEach(b=>b.onclick=()=>once(async()=>{await api(`/api/permissions/${b.dataset.pmskip}/mark/skipped`,'POST');loadPerms()}));
+  pmDisc().catch(()=>{});
   $$('[data-pmyes]').forEach(b=>b.onclick=()=>{const proof=prompt('How did they say yes? Who, how and when (e.g. "Instagram reply from @name on 22 Nov 2026"):');if(!proof)return;
     once(async()=>{await api(`/api/permissions/${b.dataset.pmyes}/grant`,'POST',{proof});toast('Saved — their new videos will be clipped and uploaded automatically');loadPerms()})});
 }
+async function pmDisc(){const b=$('#pm-disc');if(!b)return;$('#pm-seed-box').classList.toggle('hide',!(ME&&ME.role==='super'));
+  const D=can('creators.discover')?await api('/api/permissions/discovery').catch(()=>null):null;b.classList.toggle('hide',!(D&&D.niche));if(!D||!D.niche)return;
+  b.innerHTML=`<b>${esc(D.about||D.niche)} creators</b> for ${esc(D.channel||'your channel')}: found today ${D.found_today} (${D.per_day} a day by themselves) · ${D.found} found in all · ${D.with_email} with e-mail · ${D.mailed} mailed · ${D.replied} replied · ${D.yes} said yes · ${D.sources} source${D.sources===1?'':'s'} made${D.note?' · search waits: '+esc(D.note):''}`}
+$('#pm-seed-go').onclick=()=>once(async()=>{const t=$('#pm-seed').value.trim();if(!t)throw new Error('Paste channel links or @handles, one per line');
+  const r=await api('/api/admin/creators/seed','POST',{channels:t});$('#pm-seed-out').textContent=`Added ${r.added.length}`+(r.skipped.length?` · skipped ${r.skipped.length}: `+r.skipped.map(x=>x.q+' ('+x.why+')').join('; '):'');
+  if(r.added.length)$('#pm-seed').value='';loadPerms()},$('#pm-seed-go'));
+$('#pm-disc-go').onclick=()=>once(async()=>{const r=await api('/api/admin/creators/discover','POST',{limit:25,searches:4});
+  $('#pm-seed-out').textContent=(r.added.length?`${r.added.length} new creator(s): ${r.added.join(', ')}`:'No new creators')+(r.searched.length?` · searched: ${r.searched.join(', ')}`:'')+(r.note?' · '+r.note:'');loadPerms()},$('#pm-disc-go'));
 $('#pm-auto').onchange=()=>{const sw=$('#pm-auto'),want=sw.checked;once(async()=>{try{PA=await api('/api/settings/perm-auto','POST',{auto:want});pmAutoHint();toast(PA.auto?'On — ready mails go out by themselves (at most 1 every 2 hours)':'Off — mails wait until you press Send');loadPerms()}catch(e){sw.checked=!want;throw e}})};
 // the inbox updates by itself (replies, yes / no, addresses found) while it is open — not while you are typing in it
 setInterval(()=>{const L=$('#pm-list');if(!L||$('#p-ideas').classList.contains('hide')||document.visibilityState!=='visible')return;
@@ -2073,7 +2086,7 @@ const PERM_HIDE={'page.quick':'#top-quick,#nav-quick',
   'ai.reels':'label:has(#s-ai),[data-su="ai"]','helper.manage':'[data-wa],[data-wd],[data-pcf],#wk-key,#wk-claim,#wk-phone-cmd,#wk-shared,a[href="/api/helper/download"]','google.keys':'#gk-box',
   'cookies.manage':'.card:has(#ck-text)','affiliate.use':'.card:has(#af-list)','account.rename':'details:has(#br-name)','account.upgrade':'details:has(#up-n)',
   'phone.use':'#ph-card','keywords.use':'#e-kw,#e-meta,.card:has(#kr-out)','ideas.autotune':'label:has(#ww-tune)','clips.reminder':'.card:has(#rm-on),label:has(#e-cta)','clips.subscribe_anim':'.card:has(#sa-on),label:has(#e-sa)',
-  'clips.pc_folder':'#pc-card,[data-pcf]','clips.quality':'#qc-card,[data-qc],#e-qc','backup.use':'#bk-card','strikes.reply':'label:has(#st-auto),[data-st=send]','permissions.auto':'#pm-auto-box',
+  'clips.pc_folder':'#pc-card,[data-pcf]','clips.quality':'#qc-card,[data-qc],#e-qc','backup.use':'#bk-card','strikes.reply':'label:has(#st-auto),[data-st=send]','permissions.auto':'#pm-auto-box','creators.discover':'#pm-disc',
   'videos.long':'#lv-card','titles.hook':'#gf-hook,#e-hook','titles.retitle':'#gf-retitle','niche.guard':'#gf-niche','clips.short':'#gf-short'};
 const PERM_LOCK={'sources.edit':'[data-sdest],[data-lang],label.switch:has([data-autoup])'};
 function applyAccess(){

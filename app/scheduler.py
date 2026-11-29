@@ -572,6 +572,13 @@ def start():
     add(perm_summary, "cron", hour=15, minute=40, max_instances=1, coalesce=True)  # 9:10 PM IST: one summary per account
     add(when_on("permissions.manage", lambda: executor.submit(refresh_inbox)), "cron", hour=4, minute=30, max_instances=1,
                 coalesce=True)  # 10 AM IST
+    # a channel with a niche: today's niche creators (app/creator_discovery.py) once the day's search fits the budget
+    # (tried every 2 hours, so right after the 1:30 PM IST reset too). Scheduler thread, never the render worker.
+    from .creator_discovery import discovery_due, discovery_once
+    add(when_on("permissions.manage", when_on("creators.discover", discovery_due)), "interval", hours=2, max_instances=1,
+        coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(minutes=17))
+    # the owner's copy, once: one big round (up to 25 creators) so the inbox fills today (skips when it already ran)
+    sch.add_job(discovery_once, "date", run_date=datetime.now(timezone.utc) + timedelta(minutes=9), misfire_grace_time=3600)
     from .viral import refresh as viral_refresh
     add(lambda: executor.submit(viral_refresh), "interval", hours=2, max_instances=1, coalesce=True,
                 next_run_time=datetime.now(timezone.utc) + timedelta(minutes=4))  # viral board + 5 daily picks

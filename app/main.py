@@ -1205,6 +1205,7 @@ class ChannelEdit(BaseModel):
     review_first: bool | None = None
     destination_id: int | None = None
     voice: str | None = Field(None, max_length=60)
+    pick: Literal["newest", "popular"] | None = None  # channel sources: newest first, or most viewed first
 
 
 class CookiesIn(BaseModel):
@@ -3357,6 +3358,51 @@ def perm_refresh():
     from . import permissions
 
     return permissions.refresh_inbox()
+
+
+@app.get("/api/permissions/discovery")
+def perm_discovery():
+    """Niche creator discovery of this copy: found today, mailed, said yes, sources made (app/creator_discovery.py)."""
+    from . import creator_discovery
+
+    return creator_discovery.status()
+
+
+class CreatorSeedIn(BaseModel):
+    channels: str = Field(min_length=1, max_length=8000)  # channel links / @handles, one per line (or commas)
+
+
+@app.post("/api/admin/creators/seed")
+def admin_creators_seed(body: CreatorSeedIn):
+    """Super Admin: put famous creators of the niche into the permission inbox at once (deduplicated; the normal mail
+    flow and its guards follow)."""
+    from . import creator_discovery
+
+    try:
+        out = creator_discovery.seed(body.channels)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    out["status"] = creator_discovery.status()
+    return out
+
+
+class CreatorDiscoverIn(BaseModel):
+    limit: int = Field(25, ge=1, le=25)
+    searches: int = Field(4, ge=0, le=4)
+
+
+@app.post("/api/admin/creators/discover")
+def admin_creators_discover(body: CreatorDiscoverIn):
+    """Super Admin: one big discovery round now for the copy being viewed (up to 25 creators, each search only when the
+    YouTube budget allows it)."""
+    from . import creator_discovery
+
+    if not creator_discovery.niche_now():
+        raise HTTPException(400, "This copy's channels have no niche (or “Creators of the channel's niche” is off).")
+    out = creator_discovery.discover(limit=body.limit, searches=body.searches, how="Super Admin round")
+    out.pop("creators", None)
+    out["status"] = creator_discovery.status()
+    return out
 
 
 @app.post("/api/permissions/{cid}/mark/{status}")
