@@ -731,9 +731,48 @@ def restore_clip(job: dict, headers: dict):
         log(f"clip {cid}: saved {name} file sent back to the server -> {r.status_code}")
 
 
+_FILM = [None, 0]  # the film being made (its own thread: a render takes minutes, the other jobs keep going), its clip
+
+
+def film_ready() -> str:
+    """'1' = this PC can make cinematic films; 'busy:<clip>' while it makes one (the server keeps that job's lease and
+    offers no other); '0:<why>' (worker/film_maker.py). Never stops the helper."""
+    if _FILM[0] is not None and _FILM[0].is_alive():
+        return f"busy:{int(_FILM[1] or 0)}"
+    try:
+        import film_maker
+
+        return film_maker.ready()
+    except Exception as e:  # noqa: BLE001
+        return "0:" + str(e).encode("ascii", "ignore").decode()[:120]
+
+
+def start_film(job: dict, headers: dict):
+    if _FILM[0] is not None and _FILM[0].is_alive():
+        return log(f"film {job.get('clip_id')}: another film is still being made; the server offers it again later")
+
+    def go():
+        try:
+            import film_maker
+            from app.config import ffmpeg_bin
+
+            film_maker.run(job, SERVER, headers, ffmpeg_bin(), (LLM_URL, LLM_MODEL, llm_ready()),
+                           pathlib.Path(os.environ["DATA_DIR"]), log, _post,
+                           lambda cid, kind, err, h: httpx.post(f"{SERVER}/api/worker/film-fail/{cid}", headers=h,
+                                                                json={"error": err}, timeout=30))
+        except Exception as e:  # noqa: BLE001
+            log(f"film {job.get('clip_id')}: failed: {str(e)[:200]}")
+
+    _FILM[1] = job.get("clip_id") or 0
+    _FILM[0] = threading.Thread(target=go, name="film", daemon=True)
+    _FILM[0].start()
+
+
 def handle(job: dict, headers: dict):
     if job["type"] == "setup_ai":
         return start_ai_setup()
+    if job["type"] == "film":  # a cinematic food film (worker/film_maker.py)
+        return start_film(job, headers)
     if job["type"] == "pc_send":  # a video of the PC folder, shortly before its upload
         try:
             if PC is None:
@@ -937,7 +976,7 @@ def main():
         try:
             r = httpx.get(f"{SERVER}/api/worker/jobs", headers={**headers, "x-worker-llm": "1" if llm_ready() else "0", "x-worker-ai": AI_STATUS or "-",
                                                                 "x-worker-archive": archive_header(), "x-worker-can": "all",
-                                                                "x-worker-pc": "1",
+                                                                "x-worker-pc": "1", "x-worker-film": film_ready(),
                                                                 "x-worker-enroll": key_id()},
                           timeout=30)
             if offline:

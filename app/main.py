@@ -167,7 +167,7 @@ async def auth_gate(request: Request, call_next):
     except ValueError:
         size = 0
     if path.startswith("/api/worker/"):
-        cap = 900 * 1024 * 1024 if path.startswith(("/api/worker/source/", "/api/worker/restore/", "/api/worker/pc-file/")) \
+        cap = 900 * 1024 * 1024 if path.startswith(("/api/worker/source/", "/api/worker/restore/", "/api/worker/pc-file/", "/api/worker/film/")) \
             else 30 * 1024 * 1024 if path.startswith(("/api/worker/voice/", "/api/worker/analysis/", "/api/worker/archive-inventory")) \
             else 4 * 1024 * 1024 if path.startswith(("/api/worker/pc-items", "/api/worker/pc-thumb/")) else 64 * 1024
         if size > cap:
@@ -2922,6 +2922,9 @@ app.router.routes.extend(_subscribe_anim.router().routes)  # plain routes of the
 from . import longvideo as _longvideo  # noqa: E402  (the weekly long video: its own addresses)
 
 app.router.routes.extend(_longvideo.router().routes)
+from . import films as _films  # noqa: E402  (cinematic food films made by the helper PC: their own addresses)
+
+app.router.routes.extend(_films.router().routes)
 
 
 class CommentIn(BaseModel):
@@ -4453,6 +4456,13 @@ def worker_jobs(request: Request, response: Response):
     room = {"dl": HELPER_DOWNLOADS if slots is None else slots, "all": slots}
     llm = h.get("x-worker-llm") == "1"
     jobs = _collect_jobs(can, room, llm, "x-worker-ai" in h, now)
+    if getattr(request.state, "ticket", None) is None and workers.can_do(can, "film"):
+        try:  # a cinematic food film (app/films.py): only this helper's own copy, only when it says it can make films
+            jobs += _films.helper_jobs(now, wid, h.get("x-worker-film"))
+        except Exception:  # noqa: BLE001  (never stops the other jobs)
+            import logging
+
+            logging.getLogger(__name__).exception("films: helper jobs")
     pc_jobs, pc_folder = [], None
     if (h.get("x-worker-pc") and workers.can_do(can, "archive") and getattr(request.state, "ticket", None) is None
             and acl.feature("clips.pc_folder")):  # switched off for this account: the helper watches no folder

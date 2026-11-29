@@ -375,6 +375,11 @@ def run_render(clip_id: int):
 
             s.close()
             return run_long(clip_id)
+        if isinstance(clip.kw, dict) and clip.kw.get("film"):  # a cinematic film: made on the helper PC (app/films.py)
+            from .films import run as run_film
+
+            s.close()
+            return run_film(clip_id)
         if clip.pc_item_id:  # a video from the folder on the PC goes up as it is: nothing to make on the server
             from .pcfolder import NO_RENDER
 

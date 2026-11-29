@@ -7,3 +7,7 @@ python-dotenv
 imageio-ffmpeg
 deno
 faster-whisper>=1.1
+numpy
+pillow
+# cinematic food films (worker/film_maker.py; needs a helper installed with Git, the film engine is not in the ZIP)
+skia-python>=87.6; python_version >= "3.9" and (platform_machine == "AMD64" or platform_machine == "x86_64" or platform_machine == "arm64" or platform_machine == "aarch64")

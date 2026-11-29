@@ -95,6 +95,7 @@ PERMS = [
     ("uploads.comment", "uploads", "First comment under new videos", True),
     ("titles.retitle", "uploads", "Hook titles for videos already on YouTube that are not public yet (20 a day, uploads first)", True),
     ("videos.long", "uploads", "Long videos: a weekly 16:9 compilation of the channel's best clips (8-12 min, app/longvideo.py)", True),
+    ("videos.films", "uploads", "Cinematic food films: narrated story films made by the helper PC (photos, voice, camera moves; app/films.py)", True),
 
     ("gmail.connect", "extras", "Connect / disconnect Gmail", True),
     ("gmail.send", "extras", "Permission mails to creators (send, and read their replies)", True),
@@ -395,6 +396,11 @@ ROUTES = [
     ("GET", "/api/settings/long-video", SIGNED, None),
     ("POST", "/api/settings/long-video", "videos.long", "Changed long videos"),
     ("POST", "/api/long-video/now", "videos.long", "Made a long video now"),  # clips.create inside
+    # cinematic food films (app/films.py): planned here, made on the helper PC
+    ("GET", "/api/settings/films", SIGNED, None),
+    ("POST", "/api/settings/films", "videos.films", "Changed cinematic films"),
+    ("POST", "/api/films/now", "videos.films", "Made a cinematic film now"),  # clips.create inside
+    ("GET", "/api/films/{cid}/story", "videos.films", None),
     ("GET", "/api/settings/comment", SIGNED, None),
     ("POST", "/api/settings/comment", "uploads.comment", "Changed the first comment"),
     ("POST", "/api/clips/{cid}/comment", "uploads.comment", None),
@@ -478,6 +484,9 @@ ROUTES = [
     ("POST", "/api/worker/pc-file/{iid}", HELPER, None),  # the video itself, only when the server asked for it
     ("POST", "/api/worker/fail/{cid}", HELPER, None),
     ("POST", "/api/worker/analysis/{pid}", HELPER, None),
+    ("POST", "/api/worker/film/{cid}", HELPER, None),  # the finished film (app/films.py)
+    ("POST", "/api/worker/film-fail/{cid}", HELPER, None),
+    ("GET", "/api/worker/film-frame/{cid}/{n}", HELPER, None),  # a frame of the channel's own licensed clip
 ]
 
 

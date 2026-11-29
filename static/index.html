@@ -394,6 +394,17 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
                   <label class="row sm" style="gap:6px">at least <input type="number" id="lv-min" min="3" max="12" style="width:64px"> min</label>
                   <button class="btn sm" id="lv-save">Save</button><button class="btn sm" id="lv-now"><i data-ico="plus"></i>Make one now</button></div>
                 <div class="mut sm" id="lv-st" style="margin-top:8px;line-height:1.6"></div></div></div>
+            <div class="card" id="fm-card"><div class="ch"><div><h3>Cinematic food films</h3><p>Narrated story films about Indian food, made by your helper PC by themselves: real photos (free licences, credited), one continuous camera move, stamps and labels on the spoken words, sound effects, captions and a voice. A Short takes the place of one Short that day; long films are 16:9.</p></div><span class="badge" id="fm-badge">&hellip;</span></div>
+              <div class="cb"><label class="row" style="gap:10px;font-weight:500"><span class="switch"><input type="checkbox" id="fm-on"><i></i></span>Make cinematic films by themselves</label>
+                <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
+                  <label class="row sm" style="gap:6px">Shorts <select id="fm-spw" style="width:auto"></select></label>
+                  <label class="row sm" style="gap:6px">Long films <select id="fm-lpm" style="width:auto"></select></label>
+                  <select id="fm-lang" style="width:auto"><option value="auto">Language: as the channel</option><option value="en">English</option><option value="hinglish">Hinglish</option></select>
+                  <select id="fm-voice" style="width:auto"></select>
+                  <button class="btn sm" id="fm-save">Save</button><button class="btn sm" id="fm-now"><i data-ico="plus"></i>Make one now</button><button class="btn sm" id="fm-now-long">Make a long one</button></div>
+                <div class="mut sm" id="fm-st" style="margin-top:8px;line-height:1.6"></div>
+                <video id="fm-prev" controls preload="none" class="hide" style="margin-top:10px;max-width:260px;max-height:460px;border-radius:8px;background:#000"></video>
+                <div id="fm-story" class="sm hide" style="margin-top:10px"></div></div></div>
             <div class="card" id="gf-card"><div class="ch"><div><h3>More views: titles, topic, length</h3><p>Switched on by the system; the administrator can switch each one off.</p></div></div>
               <div class="cb sm" style="line-height:1.7">
                 <div id="gf-hook"><b>Hook titles</b> — short titles that make people curious, in your channel's title language. Clips cut from the same video get different titles. Your own videos and titles you edited stay as they are.</div>
@@ -1471,7 +1482,7 @@ function wrPaint(r){$('#wr-on').checked=!!r.on;const b=$('#wr-badge');b.classNam
   const to=[r.mail?'your Gmail':'',r.phone?'the phone app':''].filter(Boolean).join(' and ');
   const l=r.last;$('#wr-where').innerHTML=(to?`Goes to ${to}.`:'Connect Gmail or the phone app above to receive it.')+(l?` Last: ${esc(l.week)} — ${l.skipped?'no data that week, nothing sent':[l.mail?'mail sent':'',l.phone?'phone message sent':''].filter(Boolean).join(', ')||'nothing could be sent'}.`:'');
   $('#wr-prev').textContent=r.preview||'No numbers yet — the first report comes on the first Monday with data.'}
-async function loadWeekly(){try{wrPaint(await api('/api/settings/weekly-report'))}catch(e){}loadGrowth();loadLong()}
+async function loadWeekly(){try{wrPaint(await api('/api/settings/weekly-report'))}catch(e){}loadGrowth();loadLong();loadFilms()}
 let LV=null;
 function lvPaint(r){LV=r;$('#lv-on').checked=!!r.on;const b=$('#lv-badge');b.className='badge '+(r.on?'uploaded':'outline');b.textContent=r.on?'On':'Off';
   const hs=$('#lv-hour');if(!hs.options.length)for(let h=0;h<24;h++)hs.add(new Option(String(h).padStart(2,'0')+':00 India time',h));
@@ -1489,6 +1500,41 @@ $('#lv-on').onchange=async()=>{const el=$('#lv-on'),on=el.checked;if(LOCK){el.ch
   LOCK=true;el.disabled=true;try{const r=await api('/api/settings/long-video','POST',{on});lvPaint(r);toast(r.on?'Long videos on':'Long videos off — none are made (a finished one still goes up)')}catch(e){el.checked=!on;fail(e)}finally{LOCK=false;el.disabled=false}};
 $('#lv-save').onclick=()=>once(async()=>{const r=await api('/api/settings/long-video','POST',{per_week:+$('#lv-pw').value,day:+$('#lv-day').value,hour:+$('#lv-hour').value,min_minutes:+$('#lv-min').value});lvPaint(r);toast('Saved — '+r.days.join(', ')+' at '+String(r.hour).padStart(2,'0')+':00 India time')},$('#lv-save'));
 $('#lv-now').onclick=()=>once(async()=>{const r=await api('/api/long-video/now','POST',{});lvPaint(r.status);toast(`Long video #${r.cid} planned (${r.segs} clips) — ${r.when==='now'?'being made now':'made tonight in the quiet hours'}, goes live ${when(r.publish_at)}`)},$('#lv-now'));
+let FM=null;
+function fmPaint(r){FM=r;$('#fm-on').checked=!!r.on;const b=$('#fm-badge');b.className='badge '+(r.on?'uploaded':'outline');b.textContent=r.on?'On':'Off';
+  const sp=$('#fm-spw'),lp=$('#fm-lpm'),vs=$('#fm-voice');
+  if(!sp.options.length){for(let i=0;i<=7;i++)sp.add(new Option(i?i+' a week':'none',i));for(let i=0;i<=4;i++)lp.add(new Option(i?i+' a month':'none',i))}
+  if(!vs.options.length){vs.add(new Option('Voice: for the language',''));Object.entries(r.voices||{}).forEach(([k,v])=>vs.add(new Option('Voice: '+v,k)))}
+  sp.value=r.shorts_per_week;lp.value=r.long_per_month;$('#fm-lang').value=r.lang;vs.value=r.voice||'';
+  const h=r.helper||{},bits=[];
+  bits.push(h.ready?'<span style="color:var(--ok,#15803d)">Helper PC: ready for films</span>':`<span style="color:var(--warn,#b45309)">Helper PC: not ready — ${esc(h.why||'')}</span>`);
+  if(r.dest&&r.dest.name)bits.push('Channel: '+esc(r.dest.name));
+  bits.push('Next Short: '+(r.next&&r.next.short?when(r.next.short):'none planned'));
+  bits.push('Next long film: '+(r.next&&r.next.long?when(r.next.long):'none planned'));
+  if(r.next_topic)bits.push('Next topic: '+esc(r.next_topic));
+  const st=r.state||{};if(st.skipped)bits.push(`<span style="color:var(--warn,#b45309)">${esc(st.skipped)}</span>`);
+  const rows=(r.films||[]).map(f=>{const s=f.state==='making'?'being made on the helper PC':f.state==='wanted'?'waiting for the helper PC':f.status;
+    return `<div><b>#${f.id}</b> ${f.youtube_id?`<a href="https://youtu.be/${esc(f.youtube_id)}" target="_blank" rel="noopener">${esc(f.title||f.topic||'')}</a>`:esc(f.title||f.topic||'')} — ${esc(f.format==='long'?'long film':'Short')}, ${esc(s)}${f.seconds?`, ${f.seconds}s`:''}${f.render_s?`, made in ${Math.round(f.render_s/60*10)/10} min`:''}${f.structure?`, ${esc(f.structure)}`:''}${f.publish_at?`, goes live ${when(f.publish_at)}`:''}${f.status==='failed'&&f.error?` — ${esc(f.error)}`:''} ${f.video?`<a href="#" data-fmprev="${f.id}">Watch</a> · `:''}<a href="#" data-fmstory="${f.id}">Story &amp; prompts</a></div>`}).join('');
+  $('#fm-st').innerHTML=bits.join(' · ')+(rows?'<div style="margin-top:6px">'+rows+'</div>':'<div style="margin-top:6px">No film made yet.</div>');
+  const last=(r.films||[]).find(f=>f.video),v=$('#fm-prev');if(last&&v.dataset.id!==String(last.id)){v.dataset.id=last.id;v.src=last.video;v.classList.remove('hide')}
+  $$('[data-fmprev]').forEach(a=>a.onclick=e=>{e.preventDefault();v.dataset.id=a.dataset.fmprev;v.src='/api/clips/'+a.dataset.fmprev+'/video';v.classList.remove('hide');v.play().catch(()=>{})});
+  $$('[data-fmstory]').forEach(a=>a.onclick=e=>{e.preventDefault();fmStory(+a.dataset.fmstory)})}
+async function fmStory(id){const box=$('#fm-story');try{const r=await api(`/api/films/${id}/story?prompts=1`);
+  const t=(r.beats||[]).map(b=>`<tr><td>${b.t0}-${b.t1}s</td><td>${esc(b.beat)}</td><td>${esc(b.text)}</td><td>${esc(b.place)}</td><td>${esc(b.camera)}</td><td>${esc(b.sound)}</td></tr>`).join('');
+  const p=r.prompts||{};
+  box.innerHTML=`<div><b>Story (${esc(r.structure_name||'')})${r.made?'':' — planned, not made yet'}:</b> ${esc(r.story||'')}</div>
+    <div style="overflow-x:auto;margin-top:6px"><table class="sm"><tr><th>Seconds</th><th>Beat</th><th>Narration</th><th>Place</th><th>Camera</th><th>Sound</th></tr>${t}</table></div>
+    <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:500">Painterly prompts for any free image / video tool (optional, copy by hand)</summary>
+    ${(p.plates||[]).map((x,i)=>`<div class="mut" style="margin-top:6px">Plate ${i+1}</div><pre style="white-space:pre-wrap">${esc(x)}</pre>`).join('')}
+    <div class="mut" style="margin-top:6px">Master video prompt</div><pre style="white-space:pre-wrap" id="fm-master">${esc(p.master||'')}</pre>
+    <button class="btn sm" id="fm-copy">Copy the master prompt</button></details>`;
+  box.classList.remove('hide');const cb=$('#fm-copy');if(cb)cb.onclick=()=>navigator.clipboard.writeText(p.master||'').then(()=>toast('Copied'),()=>toast('Select the text and copy it'))}catch(e){fail(e)}}
+async function loadFilms(){try{fmPaint(await api('/api/settings/films'))}catch(e){}}
+$('#fm-on').onchange=async()=>{const el=$('#fm-on'),on=el.checked;if(LOCK){el.checked=!on;toast('Still working on the previous action…');return}
+  LOCK=true;el.disabled=true;try{const r=await api('/api/settings/films','POST',{on});fmPaint(r);toast(r.on?'Cinematic films on':'Cinematic films off — none are made (a finished one still goes up)')}catch(e){el.checked=!on;fail(e)}finally{LOCK=false;el.disabled=false}};
+$('#fm-save').onclick=()=>once(async()=>{const r=await api('/api/settings/films','POST',{shorts_per_week:+$('#fm-spw').value,long_per_month:+$('#fm-lpm').value,lang:$('#fm-lang').value,voice:$('#fm-voice').value});fmPaint(r);toast('Saved')},$('#fm-save'));
+$('#fm-now').onclick=()=>once(async()=>{const r=await api('/api/films/now','POST',{format:'short'});fmPaint(r.status);toast(`Film #${r.cid} “${r.topic}” planned — the helper PC makes it next, goes live ${when(r.publish_at)}`)},$('#fm-now'));
+$('#fm-now-long').onclick=()=>once(async()=>{const r=await api('/api/films/now','POST',{format:'long'});fmPaint(r.status);toast(`Long film #${r.cid} “${r.topic}” planned — goes live ${when(r.publish_at)}`)},$('#fm-now-long'));
 async function loadGrowth(){try{const r=await api('/api/settings/growth'),on=r.on||{};
   ['hook','retitle','niche','short'].forEach((k,i)=>{const el=$('#gf-'+k);if(el)el.classList.toggle('hide',!on[['titles.hook','titles.retitle','niche.guard','clips.short'][i]])});
   if(r.retitle)$('#gf-rt-n').textContent=`up to ${r.retitle.per_day} a day (${r.retitle.done} done so far, ${r.retitle.today} today)`;
@@ -2087,7 +2133,7 @@ const PERM_HIDE={'page.quick':'#top-quick,#nav-quick',
   'cookies.manage':'.card:has(#ck-text)','affiliate.use':'.card:has(#af-list)','account.rename':'details:has(#br-name)','account.upgrade':'details:has(#up-n)',
   'phone.use':'#ph-card','keywords.use':'#e-kw,#e-meta,.card:has(#kr-out)','ideas.autotune':'label:has(#ww-tune)','clips.reminder':'.card:has(#rm-on),label:has(#e-cta)','clips.subscribe_anim':'.card:has(#sa-on),label:has(#e-sa)',
   'clips.pc_folder':'#pc-card,[data-pcf]','clips.quality':'#qc-card,[data-qc],#e-qc','backup.use':'#bk-card','strikes.reply':'label:has(#st-auto),[data-st=send]','permissions.auto':'#pm-auto-box','creators.discover':'#pm-disc',
-  'videos.long':'#lv-card','titles.hook':'#gf-hook,#e-hook','titles.retitle':'#gf-retitle','niche.guard':'#gf-niche','clips.short':'#gf-short'};
+  'videos.long':'#lv-card','videos.films':'#fm-card','titles.hook':'#gf-hook,#e-hook','titles.retitle':'#gf-retitle','niche.guard':'#gf-niche','clips.short':'#gf-short'};
 const PERM_LOCK={'sources.edit':'[data-sdest],[data-lang],label.switch:has([data-autoup])'};
 function applyAccess(){
   let st=$('#acl-style');if(!st){st=document.createElement('style');st.id='acl-style';document.head.appendChild(st)}

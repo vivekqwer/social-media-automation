@@ -669,6 +669,9 @@ def start():
     from .longvideo import long_due  # the weekly long video: made at a quiet hour when the render worker is free
     add(when_on("videos.long", long_due), "interval", minutes=30, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=19))
+    from .films import films_due  # cinematic food films: planned a few days ahead, made by the helper PC
+    add(when_on("videos.films", films_due), "interval", minutes=30, max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=23))
     from .quality import sweep as quality_sweep
     add(when_on("clips.quality", quality_sweep), "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=17))  # queued clips: a few an hour, 30 a day at most

@@ -357,7 +357,7 @@ def judge(m: dict | None, *, kind: str = "full", text: str = "", words: int = 0,
 # ---------------------------------------------------------------- one clip
 def kind_of(c: Clip, p: Project | None) -> str:
     """'tech' = only the technical checks: my own videos (upload, reels, the folder on the PC)."""
-    return "tech" if c.pc_item_id or (p is not None and p.mode == "original") else "full"
+    return "tech" if c.pc_item_id or (p is not None and p.mode in ("original", "film")) else "full"
 
 
 def repeat_of(s, c: Clip) -> int | None:
