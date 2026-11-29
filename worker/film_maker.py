@@ -105,6 +105,8 @@ def write_script(job: dict, llm_url: str, llm_model: str, use_llm: bool, log, av
     from app import film_plan as fp
 
     topic, lang, fmt, structure = job["topic"], job.get("lang") or "en", job.get("format") or "short", job.get("structure") or ""
+    if job.get("prefer_seed") and fp.SEED_BY_KEY.get(fp.dish_of(topic)):
+        avoid_ai = True  # nobody checks this story before upload: the hand-checked one beats a small AI's guesses
     if use_llm and not avoid_ai:
         prompt = fp.script_prompt(topic, lang, fmt, structure)
         for attempt in range(3):

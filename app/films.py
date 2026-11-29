@@ -494,7 +494,8 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
                       for i, x in enumerate(f.get("frames") or [])]
             job = {"type": "film", "stage": "story" if story else "make", "clip_id": c.id, "topic": f["topic"],
                    "dish": f.get("dish"), "format": f["format"], "lang": f["lang"], "voice": f["voice"],
-                   "structure": f.get("structure"), "last_structure": f.get("last_structure"), "frames": frames}
+                   "structure": f.get("structure"), "last_structure": f.get("last_structure"), "frames": frames,
+                   "prefer_seed": not f.get("ask")}  # unchecked films use the hand-checked story of a seeded topic
             d = f.get("draft") or {}
             if not story and d.get("script"):  # the owner's checked story and photo picks
                 cands = d.get("candidates") or []
