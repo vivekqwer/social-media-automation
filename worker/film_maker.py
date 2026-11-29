@@ -6,7 +6,7 @@ the channel's own licensed clip frames as a fallback) -> voice (edge-tts, one ta
 review (empty opener / ending / structure; one new script if it fails) -> sound effects + mix (vendored build_sfx and
 mix_soundtrack) -> render with burned-in captions (worker/film_render.py, its own process) -> upload.
 
-The heavy part (Skia) runs in a separate process at below-normal priority; if skia-python is missing the helper says
+The heavy part (Skia) runs in separate processes on half of the processors; if skia-python is missing the helper says
 so on every poll (header x-worker-film) and the server gives it no film jobs, everything else keeps working.
 """
 import asyncio
@@ -27,8 +27,9 @@ SCRIPTS = VENDOR / "scripts"
 TEMPLATE = pathlib.Path(__file__).with_name("film_scene_template.py")
 RENDER = pathlib.Path(__file__).with_name("film_render.py")
 FONTS = ROOT / "fonts"
-# no window; below-normal priority (the PC stays usable) unless CLIPSTUDIO_FILM_PRIORITY=normal
-HIDE = ({"creationflags": 0x08000000 | (0 if os.environ.get("CLIPSTUDIO_FILM_PRIORITY") == "normal" else 0x00004000)}
+# no window; normal priority but only half the processors (film_render.py): at below-normal priority a busy PC starved
+# the render for hours (measured 29 Nov). CLIPSTUDIO_FILM_PRIORITY=low gives below-normal again.
+HIDE = ({"creationflags": 0x08000000 | (0x00004000 if os.environ.get("CLIPSTUDIO_FILM_PRIORITY") == "low" else 0)}
         if os.name == "nt" else {})
 MAX_IMAGE = 15 * 1024 * 1024
 BAD_TITLE = re.compile(r"(?i)\b(logo|map|flag|coat of arms|diagram|icon|signature|menu|poster|stamp|chart|graph|text|"
@@ -359,8 +360,9 @@ def prepare(script: dict, photos: list, has_map: bool, timing: dict, proj: pathl
     fdir = proj / "fonts"
     fdir.mkdir(exist_ok=True)
     for role, name in (("cond", "Anton-Regular.ttf"), ("label", "NotoSans-Bold.ttf"), ("labelm", "NotoSans-Bold.ttf")):
-        if (FONTS / name).exists():
-            shutil.copyfile(FONTS / name, fdir / f"{role}.ttf")
+        dst = fdir / f"{role}.ttf"
+        if (FONTS / name).exists() and not (dst.exists() and dst.stat().st_size == (FONTS / name).stat().st_size):
+            shutil.copyfile(FONTS / name, dst)
     (proj / "photos.json").write_text(json.dumps({"grade": "natural", "photos": photos, "recreations": []}, indent=1,
                                                  ensure_ascii=False), encoding="utf-8")
     sys.path.insert(0, str(SCRIPTS))

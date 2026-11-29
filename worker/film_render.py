@@ -198,7 +198,7 @@ def main():
     film = load_scene(proj).build_film(Doc(proj))
     fps = film.fps
     n = int(round(film.duration * fps))
-    k = max(1, min(a.workers or max(1, (os.cpu_count() or 2) - 1), 6, n // 30 or 1))
+    k = max(1, min(a.workers or max(1, (os.cpu_count() or 2) // 2), 6, n // 30 or 1))  # half: the PC stays usable
     work = proj / "out" / "chunks"
     work.mkdir(parents=True, exist_ok=True)
     for old in list(work.glob("*.mp4")) + list(work.glob("*.prog")):
