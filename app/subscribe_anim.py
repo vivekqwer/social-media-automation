@@ -679,8 +679,20 @@ SECONDS_EACH = 25  # about how long laying it over one finished Short takes on t
 SECONDS_FULL = 150  # a clip without any video file: a full render (download + render)
 TICK_SECONDS = 120  # remake_tick's interval: the next clip starts at once when the worker is free, else on the next tick
 SOON = timedelta(minutes=10)  # a clip going public (or, without a file, going to YouTube) sooner than this is left alone
-FULL_MARGIN = timedelta(hours=24)  # a clip that needs a full render for the opening and goes public sooner: left as it is
 PENDING_MAX = timedelta(hours=30)  # a full render that never ends (helper never came): given up, counted as failed
+# full renders (a clip without body.mp4 that needs the strong first second: download / helper PC) are kept far away
+# from the uploader: ONE at a time, latest publish time first, never a clip whose upload may come soon, given back with
+# its old video when they take too long, never while the disk is low, the daily cap is used, or the server is blocked
+# by YouTube and no helper PC was seen lately
+FULL_MAX_PENDING = 1
+FULL_PER_DAY = 24
+FULL_PENDING_MAX = timedelta(hours=12)  # a full re-make not done by then: the clip gets its old video back
+UPLOAD_SAFE = timedelta(hours=48)  # never taken / given back when its upload may come within this
+FULL_MARGIN = FULL_PENDING_MAX + timedelta(hours=24)  # never started for a clip public sooner than this
+GIVE_BACK = timedelta(hours=24)  # a pending clip public sooner than this is given back at once
+FREE_DISK_MIN = int(1.5 * 1024 ** 3)
+HELPER_WINDOW = timedelta(minutes=30)
+BLOCK_MEMORY = timedelta(hours=6)  # a full re-make ended in "fetching"/"failed": the server counts as blocked this long
 _state_lock = threading.RLock()  # every read-change-write of the state below (one server process)
 
 
@@ -904,22 +916,148 @@ def _worker_idle(skip: tuple | None = None) -> bool:
         return not any(n > 0 for k, n in jobs._queued.items() if k != skip)
 
 
-def _pick():
-    """The next clip to re-make (earliest publish time first), or None."""
+def _needs_full(c) -> bool:
+    """Only a full render (download / helper PC) can give this clip the new look: no body.mp4, and no finished video
+    either, or it needs the strong first second (which cannot be laid over a finished video)."""
     from . import hookopen
+
+    d, body, out = _files(c)
+    return body is None and (out is None or hookopen.needs(c))
+
+
+def _upload_near(s, cid: int, did, publish_at, status: str, now) -> bool:
+    """Could the uploader take this clip within UPLOAD_SAFE? Its upload window (publish_at - lead) opens by then AND
+    fewer clips of its channel are ahead of it than the uploads of those hours. A clip waiting for review is uploaded
+    only once approved: near only when it goes public soon. Without a publish time a queued clip goes up at once."""
+    from sqlalchemy import or_
+
+    from . import acl, quota
+    from .config import MAX_UPLOADS_PER_DAY
+    from .db import Clip
+
+    if publish_at is None:
+        return status == "queued"
+    if publish_at < now + FULL_MARGIN:
+        return True
+    if status != "queued":
+        return False
+    lead = _lead()
+    if publish_at - lead > now + UPLOAD_SAFE:
+        return False
+    try:
+        per_day = max(1, min(int(acl.uploads_cap(MAX_UPLOADS_PER_DAY)), int(quota.capacity())))
+    except Exception:  # noqa: BLE001
+        per_day = MAX_UPLOADS_PER_DAY
+    room = per_day * UPLOAD_SAFE.total_seconds() / 86400 + 2
+    ahead = (s.query(Clip).filter(Clip.status == "queued", Clip.youtube_id.is_(None), Clip.id != cid,
+                                  Clip.destination_id == did,
+                                  or_(Clip.publish_at.is_(None), Clip.publish_at < publish_at)).count())
+    return ahead < room
+
+
+def _helper_seen(window=HELPER_WINDOW) -> bool:
+    try:
+        from . import workers
+        from .db import SessionLocal, Worker, utcnow
+
+        with SessionLocal() as s:
+            rows = s.query(Worker).filter(Worker.approved.is_(True), Worker.last_seen >= utcnow() - window).all()
+            if any(workers.can_do(w.can, "source") for w in rows):
+                return True
+        return bool(workers.central_online("source", window))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _free_disk() -> int:
+    try:
+        from .config import BASE_DATA_DIR
+
+        return int(shutil.disk_usage(str(BASE_DATA_DIR)).free)
+    except Exception:  # noqa: BLE001
+        return FREE_DISK_MIN
+
+
+def _full_running(st: dict) -> int:
+    """Full re-makes handed out and not finished (rendering, or waiting for the helper PC)."""
+    from .db import Clip, SessionLocal
+
+    if not st.get("pending"):
+        return 0
+    with SessionLocal() as s:
+        n = 0
+        for key in st["pending"]:
+            c = s.get(Clip, int(key))
+            if c is not None and c.status in ("rendering", "fetching", "draft"):
+                n += 1
+        return n
+
+
+def full_block(st: dict | None = None, now=None) -> str | None:
+    """Why no full re-make may start now (None = it may)."""
     from .db import utcnow
+
+    st = st if st is not None else _rstate()
+    now = now or utcnow()
+    if _full_running(st) >= FULL_MAX_PENDING:
+        return "one is being made"
+    day = st.get("full_day") or {}
+    if day.get("d") == now.strftime("%Y-%m-%d") and int(day.get("n") or 0) >= FULL_PER_DAY:
+        return "today's full re-makes are done"
+    if _free_disk() < FREE_DISK_MIN:
+        return "the server disk is nearly full"
+    try:
+        blocked = st.get("blocked_at") and now - datetime.fromisoformat(st["blocked_at"]) < BLOCK_MEMORY
+    except (TypeError, ValueError):
+        blocked = False
+    if blocked and not _helper_seen():
+        return "YouTube blocks the server and the helper PC is not on"
+    return None
+
+
+def _long_waits(now=None) -> bool:
+    """Quiet hours with a long video waiting to be built: it goes first (app/longvideo.py needs an idle worker)."""
+    try:
+        from . import longvideo
+        from .db import Clip, SessionLocal, utcnow
+
+        now = now or utcnow()
+        if not longvideo.quiet(now):
+            return False
+        with SessionLocal() as s:
+            return any(longvideo.is_long(c) for c in s.query(Clip).filter(Clip.status == "draft", Clip.autoqueue.is_(True)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _pick():
+    """The next clip to re-make, or None. A quick re-make (from body.mp4 / the finished video) earliest publish time
+    first; a full render only when full_block() allows it, latest publish time first and never near its upload."""
+    from .db import SessionLocal, utcnow
 
     now = utcnow()
     lead = _lead()
-    for c in waiting():
+    rows = waiting()
+    full = []
+    for c in rows:
         if c.publish_at and c.publish_at < now + SOON:
             continue  # goes public within minutes: never held up, not even for a minute
-        d, body, out = _files(c)
-        if not (body or out) and c.status == "queued" and c.publish_at and c.publish_at - lead < now + SOON:
-            continue  # no file and its upload is due: a full render now would make it late
-        if not body and out and c.publish_at and c.publish_at < now + FULL_MARGIN and hookopen.needs(c):
-            continue  # only a full render can give it the opening, and it goes public soon: it keeps its video
+        if _needs_full(c):
+            full.append(c)
+            continue
         return c.id
+    if not full or full_block(now=now):
+        return None
+    with SessionLocal() as s:
+        for c in reversed(full):  # the latest publish time first: the farthest from the uploader
+            d, body, out = _files(c)
+            if out is None:  # no file at all (the old rule): never when its upload is due
+                if c.status == "queued" and c.publish_at and c.publish_at - lead < now + SOON:
+                    continue
+                return c.id
+            if _upload_near(s, c.id, c.destination_id, c.publish_at, c.status, now):
+                continue
+            return c.id
     return None
 
 
@@ -932,6 +1070,8 @@ def _start_next(skip: tuple | None = None):
     st = _rstate()
     if st["stopped"] or st["active"] or not _worker_idle(skip):
         return None  # stopped, one is being made, or new clips / other work go first
+    if _long_waits():
+        return None  # quiet hours with a long video to build: it goes first
     cid = _pick()
     if cid is not None:
         jobs.executor.submit(remake_one, cid)
@@ -943,11 +1083,11 @@ def remake_tick():
     Each re-make starts the next one itself while the worker stays free, so this tick is only the fallback."""
     from . import jobs, tenant
 
-    if not _any_on():
-        return None
     if _rstate()["active"] and not jobs.queued("remake_one", tenant.current()):
         recover_remakes()  # a re-make that died without giving its clip back
-    if _rstate()["pending"] and _rmod(_follow):  # full renders started earlier: see how they ended
+    if _rstate()["pending"] and _rmod(_follow):  # full renders started earlier: see how they ended (even when both
+        return None  # switches are off now: such a clip must still get its video back)
+    if not _any_on():
         return None
     return _start_next()
 
@@ -1007,9 +1147,16 @@ def _remake(cid: int) -> str:
                 s.execute(update(Clip).where(Clip.id == cid).values(status="draft"))
                 s.commit()
                 old = str(out) if out is not None else None  # the finished video it has now: given back if this fails
-                _rmod(lambda st: (st["active"].pop(str(cid), None),
-                                  st["pending"].__setitem__(str(cid), {"aq": aq, "was": was, "at": utcnow().isoformat(),
-                                                                       "out": old, "path": out_path})))
+                pub = c.publish_at.isoformat() if c.publish_at else None
+                today = utcnow().strftime("%Y-%m-%d")
+
+                def hand_out(st):
+                    st["active"].pop(str(cid), None)
+                    st["pending"][str(cid)] = {"aq": aq, "was": was, "at": utcnow().isoformat(), "out": old,
+                                               "path": out_path, "pub": pub}
+                    day = st.get("full_day") or {}
+                    st["full_day"] = {"d": today, "n": (int(day.get("n") or 0) if day.get("d") == today else 0) + 1}
+                _rmod(hand_out)
                 from .render import run_render
 
                 try:
@@ -1018,6 +1165,9 @@ def _remake(cid: int) -> str:
                     with SessionLocal() as s2:  # stopped before it even started: back as it was
                         s2.execute(update(Clip).where(Clip.id == cid, Clip.status == "draft").values(status=was, autoqueue=aq))
                         s2.commit()
+                        c2 = s2.get(Clip, cid)
+                        if c2 is not None and c2.status in ("fetching", "failed"):  # YouTube blocks the server (or the
+                            _rmod(lambda st: st.__setitem__("blocked_at", utcnow().isoformat()))  # source is gone)
                     _rmod(_follow)
                 return "full"
         except Exception as e:  # noqa: BLE001
@@ -1054,20 +1204,30 @@ def _follow(st: dict) -> bool:
                 since = datetime.fromisoformat(info.get("at") or "")
             except (TypeError, ValueError):
                 since = utcnow()
-            if c.status in ("rendering", "draft", "fetching") and utcnow() - since < PENDING_MAX:
+            try:
+                pub = datetime.fromisoformat(info["pub"]) if info.get("pub") else c.publish_at
+            except (TypeError, ValueError):
+                pub = c.publish_at
+            old = info.get("out")
+            own = bool(old) and Path(old).exists()  # it had a finished video: given back rather than kept waiting
+            now = utcnow()
+            give_back = own and c.status == "fetching" and (
+                now - since >= FULL_PENDING_MAX or (pub is not None and pub < now + GIVE_BACK)
+                or _upload_near(s, c.id, c.destination_id, pub, info.get("was") or "queued", now))
+            young_draft = c.status == "draft" and now - since < timedelta(minutes=10)  # run_render is about to claim it
+            if (c.status in ("rendering", "fetching") or young_draft) and not give_back and now - since < PENDING_MAX:
                 busy = busy or c.status == "rendering"
                 continue  # still being made (the helper PC may be fetching its video)
             ok = (c.status in WAITING and c.sub_anim_v is not None and c.sub_anim_v >= 0
                   and (c.hook_v is None or c.hook_v >= 0))
-            old = info.get("out")
             if c.status in WAITING:
                 s.execute(update(Clip).where(Clip.id == c.id).values(autoqueue=info.get("aq")))
-            elif old and Path(old).exists() and c.status in ("failed", "draft", "fetching"):
+            elif own and c.status in ("failed", "fetching"):  # never a draft: that is someone else's now (parked, edited)
                 # made again only for the new look, and that failed (source gone, helper never came): the clip keeps
                 # the finished video it had and waits for its upload as before — never left failed
                 s.execute(update(Clip).where(Clip.id == c.id, Clip.status == c.status)
                           .values(status=info.get("was") or "queued", output_path=info.get("path") or old, error=None,
-                                  autoqueue=info.get("aq"), hook_v=-1, fetch_since=None))
+                                  autoqueue=info.get("aq"), hook_v=-1, fetch_since=None, publish_at=pub))
             elif not ok:
                 s.execute(update(Clip).where(Clip.id == c.id).values(sub_anim_v=-1, hook_v=-1))
             s.commit()
@@ -1086,7 +1246,8 @@ def _count(st: dict, ok: bool, cid):
     if st["row"] >= STOP_AFTER and not st["stopped"]:
         st["stopped"] = (f"Stopped after {st['row']} failures in a row (last: clip #{cid}). The clips keep their "
                          "videos and upload as they are. Press “Re-make all waiting clips” to try again.")
-        _tell("Adding the like & subscribe animation to waiting clips stopped: " + st["stopped"])
+        _tell("Re-making waiting clips with the new look (like & subscribe animation, strong first second) stopped: "
+              + st["stopped"])
 
 
 # ---------------------------------------------------------------- the dashboard's addresses

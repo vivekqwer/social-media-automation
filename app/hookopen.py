@@ -45,6 +45,7 @@ HEAD_SHARE = 0.2  # ... nor its first fifth: a moment that comes back within sec
 END_PAD = 0.4  # ... nor its very last moment
 COVER = 0.2  # the thumbnail as the very first frames (YouTube takes the Short's cover from the video)
 MAX_TOTAL = 180.0  # YouTube's longest Short
+SHORT_60 = 60.0  # a clip of up to 60 s stays within 60 s with its opening (the classic Shorts length)
 HOP = 0.1  # seconds per measuring step
 POP_MS = 170  # the words pop in
 SECONDS_EXTRA = 15  # about how much longer a re-make takes with the opening (measured +15-16 s on a 35 s Short, 4-core PC)
@@ -80,6 +81,8 @@ def length_for(dur: float) -> float:
         return 0.0
     n = 1.5 if dur >= 14 else 1.3 if dur >= 10 else TEASE_MIN
     n = min(n, MAX_TOTAL - dur)
+    if dur <= SHORT_60:
+        n = min(n, SHORT_60 - dur)
     return round(n, 2) if n >= TEASE_MIN - 1e-6 else 0.0
 
 

@@ -421,16 +421,19 @@ def _hook_cover(clip: Clip, workdir: Path, thumb: Path, stk: dict | None, hk: di
     return False
 
 
-def _keeps_thumb(clip: Clip) -> bool:
-    """A waiting clip made again only for the new look (subscribe_anim's re-make job, full render): its thumbnail stays."""
-    if not clip.thumb_path or not Path(clip.thumb_path).exists():
-        return False
+def _remaking(clip_id: int) -> bool:
+    """subscribe_anim's re-make job is making this waiting clip again only for the new look (full render)."""
     try:
         from .subscribe_anim import _rstate
 
-        return str(clip.id) in (_rstate().get("pending") or {})
+        return str(clip_id) in (_rstate().get("pending") or {})
     except Exception:  # noqa: BLE001
         return False
+
+
+def _keeps_thumb(clip: Clip) -> bool:
+    """A waiting clip made again only for the new look (subscribe_anim's re-make job, full render): its thumbnail stays."""
+    return bool(clip.thumb_path) and Path(clip.thumb_path).exists() and _remaking(clip.id)
 
 
 def run_render(clip_id: int):
@@ -497,7 +500,7 @@ def run_render(clip_id: int):
 
             if after_render(clip_id) is False:
                 final = "rejected"
-        if final in ("rendered", "failed"):
+        if final in ("rendered", "failed") and not _remaking(clip_id):  # a look re-make tells nobody again
             try:  # Telegram (optional): review from the phone
                 from .telegram import esc, notify
 
