@@ -385,7 +385,7 @@ def hide_uploaded(limit: int = 12) -> dict:
 PURGE_KEY = "purge_offtopic"  # the owner asked (26-27 Nov 2026) to delete every off-topic video: runs until done
 
 
-def purge(limit: int = 20, dry: bool = False, also: list | None = None) -> dict:
+def purge(limit: int = 20, dry: bool = False, also: list | None = None, also_public: bool = False) -> dict:
     """The owner's explicit request: delete what is off topic for the channel's niche.
     * dashboard: clips parked as off topic (never uploaded) — row and files deleted;
     * YouTube: off-topic videos of the channel that are still PRIVATE (scheduled, never public) — deleted on YouTube
@@ -410,7 +410,7 @@ def purge(limit: int = 20, dry: bool = False, also: list | None = None) -> dict:
             p = s.get(Project, c.project_id)
             if c.id in set(also or []) or (p is not None and why_off(cache[c.destination_id], p.title, p.tags,
                                                                      p.channel_url, p.mode)):
-                if c.publish_at is None or c.publish_at > utcnow() or c.kept_private:
+                if c.publish_at is None or c.publish_at > utcnow() or c.kept_private or (also_public and c.id in set(also or [])):
                     yt.append((c.id, c.destination_id, c.youtube_id, c.title or ""))
     out["left_youtube"] = len(yt)
     if dry:
@@ -446,7 +446,7 @@ def purge(limit: int = 20, dry: bool = False, also: list | None = None) -> dict:
                     c2.yt_state, c2.removed_at = before
                     s2.commit()
         try:
-            res = youtube.delete_private_video(did, vid)
+            res = youtube.delete_private_video(did, vid, any_privacy=also_public and cid in set(also or []))
         except youtube.NeedsReconnect:
             _undo()
             bad.add(did)

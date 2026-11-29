@@ -240,7 +240,7 @@ def video_status(dest_id: int, ids: list[str]) -> dict:
     return out
 
 
-def delete_private_video(dest_id: int, video_id: str) -> str:
+def delete_private_video(dest_id: int, video_id: str, any_privacy: bool = False) -> str:
     """Delete one of my videos from YouTube — ONLY when it is private (never a public / unlisted one): 1 + 50 units.
     Returns "deleted", "gone" (not on YouTube any more) or "kept:<privacy>" (not private: left alone)."""
     yt = comment_client(dest_id)
@@ -250,7 +250,7 @@ def delete_private_video(dest_id: int, video_id: str) -> str:
     if not items:
         return "gone"
     was = str((items[0].get("status") or {}).get("privacyStatus") or "")
-    if was != "private":
+    if was != "private" and not any_privacy:  # a public video only when the owner named it and confirmed
         return "kept:" + was
     quota.spend("update")
     yt.videos().delete(id=video_id).execute()
