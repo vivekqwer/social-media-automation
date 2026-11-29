@@ -682,6 +682,8 @@ def run(cid: int):
         try:
             shutil.copyfile(src, work / "body.tmp.mp4")
             (work / "body.tmp.mp4").replace(work / "body.mp4")
+            shutil.copyfile(work / "body.mp4", work / "out.tmp.mp4")  # the thumbnail designer reads frames from out.mp4
+            (work / "out.tmp.mp4").replace(work / "out.mp4")
             c.output_path = extra["output_path"] = str(work / "out.mp4")
             if not c.thumb_custom:
                 try:

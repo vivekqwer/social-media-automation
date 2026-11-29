@@ -451,7 +451,7 @@ def story_order_ok(beats: list) -> bool:
     return o < r < p and mono
 
 
-def validate_script(obj, topic: str, lang: str, fmt: str, structure: str = "") -> tuple[dict | None, list[str]]:
+def validate_script(obj, topic: str, lang: str, fmt: str, structure: str = "", min_words: int | None = None) -> tuple[dict | None, list[str]]:
     """(normalised script, []) when usable, else (None, problems)."""
     f = FORMATS[fmt]
     probs = []
@@ -494,7 +494,7 @@ def validate_script(obj, topic: str, lang: str, fmt: str, structure: str = "") -
     if len(lines) < lo:
         return None, probs + [f"only {len(lines)} usable lines (at least {lo})"]
     words = sum(len(x["text"].split()) for x in lines)
-    if not f["words"][0] <= words <= f["words"][1]:
+    if not (min_words or f["words"][0]) <= words <= f["words"][1]:
         return None, probs + [f"{words} words in all (wanted {f['words'][0]}-{f['words'][1]})"]
     first = lines[0]["text"]
     if len(first.split()) > 18:
@@ -657,7 +657,7 @@ def scene_plan(script: dict, timing: dict, meta: dict, fmt: str, seed: int = 7, 
         top, bottom = py - h / 2, py + h / 2
         pin = (cx + math.sin(math.radians(rot)) * h / 2 * -1, top + 40)
         if prev_pin is not None:
-            items.append({"cls": "StringLine", "args": {"a": prev_pin, "b": pin, "t_in": L - 0.55, "dur": 0.6, "hold": 4.0}})
+            items.append({"cls": "StringLine", "args": {"a": prev_pin, "b": pin, "t_in": L - 0.55, "dur": 0.6, "persist": True}})
         prev_pin = pin
         hit = word_time(sg, line.get("key") or "")
         typed = (line.get("typed") or "").strip()
@@ -679,10 +679,15 @@ def scene_plan(script: dict, timing: dict, meta: dict, fmt: str, seed: int = 7, 
             r = math.radians(rot)                              # the print, so turn the offset like the print)
             dx, dy = mx - cx, my - py
             mx, my = cx + dx * math.cos(r) - dy * math.sin(r), py + dx * math.sin(r) + dy * math.cos(r)
-            side = "left" if fx > 0.55 else "right"
+            k_pin, lsz = (2.2, 64) if vertical else (1.8, 60)
+            # the engine's typewriter label (mono, tracking 0.14): about 0.74 em a letter; it must stay on the map
+            lw = len(line["place"]) * lsz * k_pin * 0.74 + 60 * k_pin
+            room_r, room_l = (1 - fx) * w, fx * w
+            side = "right" if room_r >= lw or room_r >= room_l else "left"
+            if max(room_r, room_l) < lw:  # a long name near the middle: smaller letters
+                lsz = max(36, lsz * max(room_r, room_l) / lw)
             items.append({"cls": "MapPin", "args": {"x": mx, "y": my, "label": line["place"].upper(), "t_in": max(L + 0.2, hit - 0.1),
-                                                    "label_side": side, "size": 2.6 if vertical else 2.0,
-                                                    "label_size": 120 if vertical else 90}})
+                                                    "label_side": side, "size": k_pin, "label_size": round(lsz)}})
             if typed and typed.upper() != line["place"].upper():
                 size = _fit(typed, 400 if vertical else 300, maxw)
                 items.append({"cls": "BigText", "args": {"text": typed, "x": cx, "y": top - 240, "size": size, "t_in": L + 0.1,
@@ -724,16 +729,32 @@ def scene_plan(script: dict, timing: dict, meta: dict, fmt: str, seed: int = 7, 
         snd = line.get("sound")
         if snd and i > 1 and snd != "riser":  # the beat's sound cue on its key word (items add their own pops / stamps)
             cues.append({"kind": snd, "t": round(max(0.0, hit - 0.02), 3), "gain": 0.4 if snd == "boom" else 0.3})
-        clusters.append((cx, py))
+        clusters.append((cx, py, h))
         if i == n - 1 and n >= 4:
             cues.append({"kind": "riser", "t": max(0.0, segs[n]["start"] - 1.2), "gain": 0.35, "dur": 1.1})
-    # the final pull-back: the last few clusters together on the board
-    last = clusters[-4:]
-    xs, ys = [c[0] for c in last], [c[1] for c in last]
-    mx, my = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
-    span_w, span_h = max(xs) - min(xs) + PW * 1.4, max(ys) - min(ys) + MAXH * 1.6
+    # the final pull-back: the last two clusters together with the film's title above them (the payoff card,
+    # the skill's "clean final silhouette"); the title sits in clear board, never over a photo
+    last = clusters[-2:]
     fw, fh = timing["size_hint"] if "size_hint" in timing else ((3840, 6827) if vertical else (3840, 2160))
-    zfin = max(0.12, min(0.5, fw / span_w, fh / span_h))
+    end_t = segs[n]["end"] + 0.25
+    title = re.sub(r"[^A-Za-z0-9 '&?!-]", "", script.get("title") or script.get("topic") or "").upper().strip()
+    if not title or len(title) > 30:
+        title = ((dish_of(script.get("topic", "")) or "food").upper() + " STORY")[:30]
+    rows = _wrap2(title, 14 if vertical else 24)
+    xs = [c[0] for c in last]
+    left, right = min(xs) - PW * 0.62, max(xs) + PW * 0.62
+    top_c = min(c[1] - c[2] / 2 for c in last) - 1250  # above the upper cluster's own label (a year is 900 tall)
+    bottom_c = max(c[1] + c[2] / 2 for c in last) + 300
+    size = min(_fit(r, 700 if vertical else 520, (right - left) * 0.9) for r in rows)
+    title_top = top_c - size * 1.15 * len(rows) - 150
+    span_w, span_h = (right - left) * 1.08, (bottom_c - title_top) * 1.1
+    zfin = max(0.12, min(0.6, fw / span_w, fh / span_h))
+    mx, my = (left + right) / 2, (title_top + bottom_c) / 2
+    for k, r in enumerate(rows):
+        items.append({"cls": "BigText", "args": {"text": r, "x": mx, "y": title_top + size * (1 + 1.12 * k), "size": size,
+                                                 "t_in": end_t, "rgb": [20, 18, 16], "bar": [246, 206, 46], "bar_h": 0.95,
+                                                 "shadow": False, "grunge": False, "z": 90}})
+    cues.append({"kind": "impact", "t": round(end_t, 3), "gain": 0.4})
     total = timing["total_duration"]
     shots.append([max(total - 1.1, shots[-1][0] + 0.8), mx, my, zfin, 0.0, 30000, 0.12])  # payoff: the wide composition
     shots.append([total + 0.01, mx, my, zfin * 0.97, 0.0, 30000, 0.12])  # ...held (drifting) to the end

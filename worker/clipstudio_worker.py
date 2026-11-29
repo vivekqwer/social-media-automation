@@ -1013,7 +1013,8 @@ def main():
                 if "pc_folder" in data:
                     pc_tick(data["pc_folder"], headers)
                 backup_daily(headers)
-                if time.time() - last_update_check > UPDATE_EVERY:
+                if time.time() - last_update_check > UPDATE_EVERY and not (_FILM[0] is not None and _FILM[0].is_alive()):
+                    # (never in the middle of a film: a restart would throw away an hour of rendering)
                     last_update_check = time.time()
                     maybe_update(data.get("version", ""))
         except Exception as e:  # noqa: BLE001

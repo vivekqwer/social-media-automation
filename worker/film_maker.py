@@ -113,7 +113,9 @@ def write_script(job: dict, llm_url: str, llm_model: str, use_llm: bool, log, av
                     "model": llm_model, "prompt": prompt, "stream": False, "format": "json",
                     "options": {"temperature": 0.5 + 0.1 * attempt, "num_predict": 900 if fmt == "short" else 2600}})
                 r.raise_for_status()
-                script, probs = fp.validate_script(fp.parse_json(r.json().get("response", "")), topic, lang, fmt, structure)
+                # the last try of a topic without a checked seed script: a shorter AI script beats general lines
+                relax = 45 if (attempt == 2 and fmt == "short" and not fp.SEED_BY_KEY.get(fp.dish_of(topic))) else None
+                script, probs = fp.validate_script(fp.parse_json(r.json().get("response", "")), topic, lang, fmt, structure, relax)
                 if script:
                     log(f"film: the local AI wrote the script ({len(script['lines'])} lines, {structure or 'any'} structure)")
                     return script
@@ -363,6 +365,10 @@ def prepare(script: dict, photos: list, has_map: bool, timing: dict, proj: pathl
     shutil.copyfile(TEMPLATE, proj / "scene.py")
     (proj / "script.json").write_text(json.dumps(fp.to_skill_script(script), indent=1, ensure_ascii=False), encoding="utf-8")
     (proj / "credits.md").write_text(fp.credits_md(photos), encoding="utf-8")
+    ex = fp.story_export(script, timing, fmt, prompts=True)  # the beat table + free prompts, kept next to the film
+    (proj / "story.md").write_text(f"# {ex['title']}\n\nStory ({ex['structure_name']}): {ex['story']}\n\n{ex['table']}\n\n"
+                                   f"## Painterly prompts (optional, for any free tool)\n\n" + "\n\n".join(ex["prompts"]["plates"])
+                                   + f"\n\n```text\n{ex['prompts']['master']}\n```\n", encoding="utf-8")
     return plan
 
 
