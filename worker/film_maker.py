@@ -666,8 +666,9 @@ def omni_lines(texts: list[str], voice: str, out: pathlib.Path, log, timeout: fl
     env = {**os.environ, "HF_HOME": os.environ.get("HF_HOME", r"D:\DevCache\huggingface"), "PYTHONUTF8": "1"}
     timeout = timeout or (1800 + 600 * len(texts))  # measured: 8-12 min per ~30 s of speech on a busy 2-core PC
     t0 = time.time()
+    one = ["--one-take"] if os.environ.get("CLIPSTUDIO_OMNI_PER_LINE") != "1" else []  # one take + cut at the pauses
     r = subprocess.run([str(py), str(OMNI_SCRIPT), "--studio", str(OMNI_STUDIO), "--voice", voice, "--lines", str(lj),
-                        "--out", str(out)], capture_output=True, text=True, timeout=timeout, env=env, **HIDE)
+                        "--out", str(out), *one], capture_output=True, text=True, timeout=timeout, env=env, **HIDE)
     files = [out / f"seg{i:02d}.wav" for i in range(1, len(texts) + 1)]
     if r.returncode != 0 or not all(f.exists() for f in files):
         raise RuntimeError("the saved voice could not be made: " + (r.stderr or r.stdout or "")[-300:])
@@ -675,8 +676,9 @@ def omni_lines(texts: list[str], voice: str, out: pathlib.Path, log, timeout: fl
     return files
 
 
-def search_commons_videos(query: str, limit: int = 10) -> list[dict]:
-    """Free-licence videos on Wikimedia Commons (the skill's licence rule), with a transcode near 720p."""
+def search_commons_videos(query: str, limit: int = 10, must: list[str] | None = None) -> list[dict]:
+    """Free-licence videos on Wikimedia Commons (the skill's licence rule), with a transcode near 720p. Commons search
+    also matches descriptions, so a video counts only when its title names the dish (must)."""
     fc = _commons()
     for attempt in range(3):
         r = fc.api(action="query", generator="search", gsrsearch=f"{query} filetype:video", gsrnamespace=6, gsrlimit=limit,
@@ -693,6 +695,8 @@ def search_commons_videos(query: str, limit: int = 10) -> list[dict]:
         lic = g("LicenseShortName") or g("UsageTerms")
         if not free_licence(lic) or BAD_TITLE.search(p.get("title") or ""):
             continue
+        if must and not any(m.lower() in (p.get("title") or "").lower() for m in must):
+            continue  # (e.g. "Caravaggio's cliffhangers" matched "samosa" somewhere in its description)
         ders = [d for d in vi.get("derivatives") or [] if str(d.get("src", "")).startswith("https://") and
                 ("webm" in str(d.get("type")) or "mp4" in str(d.get("type"))) and 300 <= int(d.get("height") or 0) <= 1080]
         if not ders:
@@ -705,6 +709,32 @@ def search_commons_videos(query: str, limit: int = 10) -> list[dict]:
                     "license_url": g("LicenseUrl"), "credit": (g("Artist") or g("Credit") or "unknown author")[:160],
                     "dur": dur, "what": (p.get("title") or "")[5:].rsplit(".", 1)[0][:80]})
     return out
+
+
+def picture_box(path: pathlib.Path, ffmpeg: str, dur: float) -> str:
+    """'crop=w:h:x:y,' that removes black bars (a phone video inside a wide frame on Commons, letterboxing), from three
+    frames of the video; '' when there are none."""
+    import numpy as np
+
+    boxes = []
+    for f in (0.3, 0.5, 0.7):
+        r = subprocess.run([ffmpeg, "-v", "error", "-ss", f"{dur * f:.2f}", "-i", str(path), "-frames:v", "1", "-f", "rawvideo",
+                            "-pix_fmt", "gray", "-vf", "scale=320:-2", "-"], capture_output=True, **HIDE)
+        a = np.frombuffer(r.stdout, np.uint8)
+        if a.size < 320 * 10:
+            continue
+        a = a.reshape(-1, 320).astype(np.float32)
+        cols, rows = np.where(a.mean(axis=0) > 14)[0], np.where(a.mean(axis=1) > 14)[0]
+        if cols.size and rows.size:
+            boxes.append((cols[0], rows[0], cols[-1] + 1, rows[-1] + 1, a.shape[0]))
+    if not boxes:
+        return ""
+    x0, y0 = max(b[0] for b in boxes), max(b[1] for b in boxes)
+    x1, y1 = min(b[2] for b in boxes), min(b[3] for b in boxes)
+    h_all = boxes[0][4]
+    if (x1 - x0) > 0.97 * 320 and (y1 - y0) > 0.97 * h_all or x1 - x0 < 40 or y1 - y0 < 40:
+        return ""
+    return (f"crop=iw*{(x1 - x0) / 320:.4f}:ih*{(y1 - y0) / h_all:.4f}:iw*{x0 / 320:.4f}:ih*{y0 / h_all:.4f},")
 
 
 def _duration(path: pathlib.Path, ffmpeg: str) -> float:
@@ -731,18 +761,21 @@ def gather_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log
             d = _duration(p, ffmpeg)
             if d >= 2.0:
                 out.append({"id": f"own{i}", "kind": "video", "path": str(p), "dur": max(0.0, d - 0.6), "skip": 0.5,
+                            "box": picture_box(p, ffmpeg, d),
                             "dish_match": bool(ref.get("dish_match")), "own_clip": True, "credit": ref.get("credit", ""),
                             "license": ref.get("license", ""), "source": ref.get("source", ""), "what": ref.get("what", "")})
         except Exception as e:  # noqa: BLE001
             log(f"film: own footage {ref.get('video_id')} not downloaded ({str(e)[:100]})")
     dish = fp.dish_of(script.get("topic") or job.get("topic", "")) or job.get("dish") or ""
-    queries = [q for q in dict.fromkeys([dish, f"{dish} food" if dish else "", "Indian street food"]) if q]
+    queries = [q for q in dict.fromkeys([dish, f"{dish} food" if dish else "", f"{dish} cooking" if dish else ""]) if q]
+    must = [dish.split()[0]] if dish else []
+    must += [k for k, v in fp.HI_DISH.items() if v == dish]
     got = 0
     for q in queries:
         if got >= 3:
             break
         try:
-            vids = search_commons_videos(q)
+            vids = search_commons_videos(q, must=must)
         except Exception as e:  # noqa: BLE001
             log(f"film: Commons video search '{q}' failed ({str(e)[:80]})")
             continue
@@ -760,6 +793,7 @@ def gather_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log
             if d < 2.0:
                 continue
             out.append({"id": f"cv{got}", "kind": "video", "path": str(dest), "dur": d, "skip": 0.0, "title": v["title"],
+                        "box": picture_box(dest, ffmpeg, d),
                         "dish_match": bool(dish) and dish.split()[0] in (v["title"] or "").lower(), "credit": v["credit"],
                         "license": v["license"], "license_url": v.get("license_url", ""), "source": v["source"], "what": v["what"]})
             got += 1
@@ -810,7 +844,7 @@ def build_base(shots: list[dict], sources: dict, size: str, proj: pathlib.Path, 
             start = float(src.get("skip") or 0) + float(sh["start"])
             loop = ["-stream_loop", "-1"] if sh.get("loop") else []
             cmd = [ffmpeg, "-y", "-v", "error", *loop, "-ss", f"{start:.3f}", "-t", f"{d:.3f}", "-i", src["path"]]
-            vf = f"scale={int(W * 1.08)}:{int(H * 1.08)}:force_original_aspect_ratio=increase,crop={W}:{H}:{pan}:y='(ih-oh)/2'"
+            vf = (src.get("box") or "") +                 f"scale={int(W * 1.08)}:{int(H * 1.08)}:force_original_aspect_ratio=increase,crop={W}:{H}:{pan}:y='(ih-oh)/2'"
         cmd += ["-an", "-vf", vf + ",setsar=1,fps=30,format=yuv420p", "-t", f"{d:.3f}", "-c:v", "libx264", "-preset", "veryfast",
                 "-crf", "19", "-g", "30", "-r", "30", str(out)]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, **HIDE)
@@ -818,7 +852,7 @@ def build_base(shots: list[dict], sources: dict, size: str, proj: pathlib.Path, 
             raise RuntimeError("a shot could not be cut: " + (r.stderr or "")[-300:])
         files.append(out)
     lst = sdir / "list.txt"
-    lst.write_text("".join(f"file '{f.as_posix()}'\n" for f in files), encoding="utf-8")
+    lst.write_text("".join(f"file '{f.resolve().as_posix()}'\n" for f in files), encoding="utf-8")
     base = proj / "out" / "base.mp4"
     subprocess.run([ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(base)],
                    check=True, capture_output=True, **HIDE)

@@ -162,11 +162,15 @@ class Overlay:
         c.drawRoundRect(sk.Rect.MakeXYWH(x - pad, y - size * 1.05, total + 2 * pad, size * 1.55), size * 0.15, size * 0.15,
                         sk.Paint(AntiAlias=True, Color=sk.Color(10, 9, 8, 170)))
         for i, (w, ww) in enumerate(zip(words, widths)):
-            if i == cur:
+            if i == cur:  # the spoken word: a yellow swipe, the word dark where the swipe has reached
                 u = _ease(_ramp(t, ch["words"][i][1], 0.1))
-                c.drawRect(sk.Rect.MakeXYWH(x - size * 0.1, y - size * 0.95, (ww + size * 0.2) * u, size * 1.3),
-                           sk.Paint(AntiAlias=True, Color=sk.Color(*YELLOW, 245)))
-                self.cap.draw(c, w, x, y, size, INK if u > 0.5 else WHITE, align="left")
+                box = sk.Rect.MakeXYWH(x - size * 0.1, y - size * 0.95, (ww + size * 0.2) * u, size * 1.3)
+                self.cap.draw(c, w, x, y, size, WHITE, align="left")
+                c.drawRect(box, sk.Paint(AntiAlias=True, Color=sk.Color(*YELLOW, 245)))
+                c.save()
+                c.clipRect(box)
+                self.cap.draw(c, w, x, y, size, INK, align="left")
+                c.restore()
             else:
                 self.cap.draw(c, w, x, y, size, WHITE, align="left", shadow=size * 0.06)
             x += ww + gap
