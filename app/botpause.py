@@ -143,10 +143,18 @@ def sent(now: datetime | None = None):
             _save(st)
 
 
+CAREFUL_FOR = timedelta(hours=24)  # after a pause ended: how long the give-up rules still wait for the first download
+
+
 def waits(now: datetime | None = None) -> bool:
     """Downloads are held back right now (a pause, or the careful start after one): rules that give up on a clip
-    because no helper fetched it in time must wait too."""
-    return bool(state().get("step"))
+    because no helper fetched it in time must wait too. Not for ever: a day after the pause ended without one
+    download coming in (helper switched off, nothing to fetch) those rules count again."""
+    st = state()
+    if not st.get("step"):
+        return False
+    t = _dt(st.get("until"))
+    return t is None or (now or utcnow()) < t + CAREFUL_FOR
 
 
 def line(now: datetime | None = None) -> dict | None:
