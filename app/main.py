@@ -2836,8 +2836,9 @@ class NicheGuardIn(BaseModel):
     dry: bool = False  # with purge: only list what would be deleted
     clip_ids: list[int] = Field(default_factory=list, max_length=50)  # with purge: these clips too (the owner named them)
     allow_public: bool = False  # with clip_ids: the owner confirmed deleting those even if they are public
-    dest_id: int | None = None  # with words: the niche words of this channel ("" = remove them)
+    dest_id: int | None = None  # with words / blocked: the niche words of this channel ("" = remove them)
     words: str | None = Field(None, max_length=2000)
+    blocked: str | None = Field(None, max_length=2000)  # "Never post videos about": words this channel never posts ("" = none)
 
 
 @app.get("/api/admin/niche-guard")
@@ -2861,6 +2862,12 @@ def admin_niche_guard(body: NicheGuardIn):
         with SessionLocal() as s:
             _get(s, Destination, body.dest_id)
         out["words"] = niche_guard.set_words(body.dest_id, body.words)
+    if body.blocked is not None:
+        if body.dest_id is None:
+            raise HTTPException(400, "Say which channel the blocked words are for (dest_id).")
+        with SessionLocal() as s:
+            _get(s, Destination, body.dest_id)
+        out["blocked"] = niche_guard.set_blocked(body.dest_id, body.blocked)
     if body.apply:
         out["result"] = niche_guard.apply(force=body.force)
     if body.private:

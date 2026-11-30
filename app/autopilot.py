@@ -299,6 +299,24 @@ def _make_clips(s, ch: Channel, p: Project, log: list):
         c.publish_at, c.status, c.autoqueue = _next_slot(s, ch.gap_hours, ch.destination_id, ch.post_times, ch.tz_offset or 0), "queued", True
         s.commit()
         log.append(f"queued clip {c.id} for {c.publish_at}")
+    _spread(s, ch.destination_id)  # the clips of this video took slots in a row: never two of them on one day
+
+
+def _spread(s, dest_id):
+    """Clips of one source video are kept off the same day (tuneups.spread_sources: the waiting clips of the channel
+    change places, no slot is added or left empty). Never stops a source by failing."""
+    try:
+        from .tuneups import spread_sources
+
+        s.commit()
+        return spread_sources(dest_id, s=s)
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).exception("same source video apart")
+        try:
+            s.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
 
 
 def run_channel(channel_id: int):
@@ -657,6 +675,9 @@ def unpark_due(force: int | None = None) -> dict:
             s.commit()
             out["started"] += 1
         s.commit()
+        if out["started"]:
+            for dest in {d for (d,) in s.query(Clip.destination_id).filter(Clip.status == "fetching", Clip.publish_at.isnot(None)).distinct()}:
+                _spread(s, dest)  # un-parked clips of one video went into slots in a row
         out["left"] = s.query(Clip).filter(Clip.status == "draft", Clip.error.like(PARKED)).count()
     if force is None and not out["waiting"]:
         set_setting("unpark_day", day)

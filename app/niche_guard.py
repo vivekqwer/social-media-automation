@@ -4,7 +4,13 @@ A YouTube channel (Destination) HAS a niche when
   * one of its active sources was made by "What is your channel about?" (Channel.niche = a ready-made niche key from
     app/niches.py, or custom:<typed topic>), or
   * the Super Admin wrote its niche words (POST /api/admin/niche-guard {"dest_id", "words"}; setting niche_words).
-A channel without a niche is never touched.
+A channel without a niche is never touched — except for its BLOCKED words (below).
+
+Blocked words ("Never post videos about", 30 Nov 2026: the owner blocked beef on the food channel): the Super Admin
+writes them per channel next to the niche words (same address, field "blocked"; setting niche_blocked). A source video
+whose title or tags contain one of them is off topic, whatever else is true: a creator typical for the channel, a
+matching niche word, a video with too few tags to judge, a channel without a niche. Only my own videos stay exempt.
+Everything after that is the same as for any off-topic clip (parked, never deleted; new videos skipped).
 
 On-topic words = the niche's label, its search phrases, a few plain words of the same subject (EXTRA), the words the
 Super Admin wrote, and the channel's typical sources: the search words of its active topic / trending sources, and
@@ -35,6 +41,8 @@ PARKABLE = ("queued", "fetching", "rendered")  # "rendering" is in flight: looke
 TYPICAL_MIN = 3  # uploaded clips of one creator on this channel before the creator counts as a typical source
 PARK_NOTE = "Parked: off topic for {dest} (its niche: {niche}). {why} Nothing is deleted: press Render to use it anyway."
 WORDS_KEY = "niche_words"  # {dest_id: "words the Super Admin wrote"}
+BLOCKED_MARK = "(blocked word)"  # how a reason / parking note says it was a blocked word, not the niche
+BLOCKED_KEY = "niche_blocked"  # {dest_id: "words the channel never posts about"} (per copy, like the niche words)
 TOLD_KEY = "niche_guard_told"  # {dest_id: "YYYY-MM-DD"} the owner was told today that too much would be parked
 LAST_KEY = "niche_guard_last"  # the last round's summary (shown on My channels)
 
@@ -106,10 +114,59 @@ def set_words(dest_id: int, words: str) -> dict:
     return d
 
 
+def _blocked_words() -> dict:
+    try:
+        v = json.loads(get_setting(BLOCKED_KEY) or "{}")
+    except (TypeError, ValueError):
+        v = {}
+    return {str(k): str(x) for k, x in v.items()} if isinstance(v, dict) else {}
+
+
+def get_blocked(dest_id: int) -> str:
+    """The words this channel never posts about, as the Super Admin wrote them ('' = none)."""
+    return _blocked_words().get(str(int(dest_id)), "")
+
+
+def set_blocked(dest_id: int, words: str) -> dict:
+    """Save (or with '' remove) the blocked words of one channel. Words are separated by spaces or commas."""
+    d = _blocked_words()
+    words = " ".join(str(words or "").replace(",", " ").split())[:2000]
+    if words:
+        d[str(int(dest_id))] = words
+    else:
+        d.pop(str(int(dest_id)), None)
+    set_setting(BLOCKED_KEY, json.dumps(d, ensure_ascii=False))
+    return d
+
+
+def _blocked_stems(words: str) -> dict:
+    """{stem: the word as written} — singular/plural folded like every topic word ("beef", "Beefs" -> beef)."""
+    out = {}
+    for w in str(words or "").replace(",", " ").split():
+        for t in kw.tokens(w):
+            if len(t) > 1 or kw.DEVA.search(t):
+                out.setdefault(kw._stem(t), w)
+    return out
+
+
+def blocked_hit(prof: dict | None, title, tags) -> str:
+    """The blocked word (as the Super Admin wrote it) found in the video's title or ANY of its tags, '' = none."""
+    blocked = (prof or {}).get("blocked") or {}
+    if not blocked:
+        return ""
+    words = kw.stems(" ".join([str(title or "")] + [str(t) for t in list(tags or [])[:60]]))
+    for st, word in blocked.items():
+        if st in words:
+            return word
+    return ""
+
+
 def profile(s, dest_id: int) -> dict | None:
-    """The niche of one channel: {"label", "stems", "typical": creators} — None when it has no niche."""
+    """The niche of one channel: {"label", "stems", "typical": creators, "blocked": {stem: word}, "niche": bool} —
+    None when it has no niche and no blocked words. "niche" False = only the blocked words are checked."""
     from . import niches
 
+    blocked = _blocked_stems(_blocked_words().get(str(dest_id)))
     labels, text = [], []
     for ch in s.query(Channel).filter(Channel.destination_id == dest_id, Channel.niche.isnot(None),
                                       Channel.niche != "", Channel.auto.is_(True)):
@@ -129,8 +186,8 @@ def profile(s, dest_id: int) -> dict | None:
         text.append(typed)
         low = typed.lower()
         text += [v for k, v in EXTRA.items() if k in low]  # "food" typed -> the whole food word list (dishes, Hindi)
-    if not labels:
-        return None
+    if not labels:  # no niche: nothing is judged by topic, only the blocked words (if any)
+        return {"label": "", "stems": set(), "typical": set(), "blocked": blocked, "niche": False} if blocked else None
     stems = set()
     for t in text:
         stems |= _stems(t)
@@ -149,7 +206,8 @@ def profile(s, dest_id: int) -> dict | None:
         n[1] += int(on)
     typical = {u for u, (n, good) in seen.items() if n >= TYPICAL_MIN and good * 2 >= n}
     # words the Super Admin typed are the rule: a creator who sometimes posts on topic does not bring the rest along
-    return {"label": ", ".join(dict.fromkeys(labels))[:120], "stems": stems, "typical": set() if typed else typical}
+    return {"label": ", ".join(dict.fromkeys(labels))[:120], "stems": stems, "typical": set() if typed else typical,
+            "blocked": blocked, "niche": True}
 
 
 def _video_stems(title, tags) -> set:
@@ -160,6 +218,12 @@ def why_off(prof: dict | None, title: str, tags, creator_url: str | None = None,
     """'' = on topic (or no niche, or my own video). Else the plain reason it is off topic."""
     if not prof or mode in ("original", "own"):
         return ""
+    bad = blocked_hit(prof, title, tags)
+    if bad:  # wins over everything below: a typical creator, a niche word, too little to judge by
+        return ("Its source video (“" + str(title or "")[:70] + "”) is about “" + bad + "”, which this channel never posts "
+                + BLOCKED_MARK + ".")
+    if prof.get("niche") is False:
+        return ""  # a channel without a niche: only its blocked words are checked
     if creator_url and creator_url in prof["typical"]:
         return ""
     words = _video_stems(title, tags)
@@ -175,9 +239,12 @@ def off_topic_video(s, dest_id: int | None, info: dict, mode: str | None = None)
     if not dest_id or not enabled():
         return ""
     try:
+        prof = profile(s, dest_id)
+        if prof and mode not in ("original", "own") and blocked_hit(prof, info.get("title"), info.get("tags")):
+            return why_off(prof, info.get("title"), info.get("tags"), info.get("channel_url"), mode)  # the title alone is enough
         if len([t for t in (info.get("tags") or []) if str(t).strip()]) < 3:
             return ""  # a skipped video is never tried again: only judge one whose tags say what it is about
-        return why_off(profile(s, dest_id), info.get("title"), info.get("tags"), info.get("channel_url"), mode)
+        return why_off(prof, info.get("title"), info.get("tags"), info.get("channel_url"), mode)
     except Exception:  # noqa: BLE001  (the guard never stops a source by failing)
         log.exception("niche guard: video check")
         return ""
@@ -203,8 +270,9 @@ def preview(s=None, force: bool = False) -> dict:
         for d in s.query(Destination).order_by(Destination.id):
             prof = profile(s, d.id)
             line = s.query(Clip).filter(Clip.destination_id == d.id, Clip.status.in_(WAITING), Clip.youtube_id.is_(None)).all()
-            row = {"dest_id": d.id, "channel": d.name, "niche": prof["label"] if prof else None, "waiting": len(line),
-                   "off": [], "action": "no niche: nothing is checked"}
+            row = {"dest_id": d.id, "channel": d.name, "niche": (prof["label"] or None) if prof else None, "waiting": len(line),
+                   "off": [], "action": "no niche: nothing is checked", "words": _admin_words().get(str(d.id), ""),
+                   "blocked": get_blocked(d.id)}
             if prof:
                 for c in line:
                     if c.status not in PARKABLE or (not force and (c.meta_edited or (c.kw or {}).get("niche_parked"))):
@@ -280,7 +348,8 @@ def apply(force: bool = False) -> dict:
                 _tell(row["channel"] or "", len(row["off"]), row["waiting"], row["dest_id"])
                 continue
             for o in row["off"]:
-                note = PARK_NOTE.format(dest=row["channel"] or "this channel", niche=row["niche"], why=o["why"])[:1000]
+                note = PARK_NOTE.format(dest=row["channel"] or "this channel", niche=row["niche"] or "not set",
+                                        why=o["why"])[:1000]
                 c = s.get(Clip, o["clip_id"])
                 mark = dict((c.kw if c is not None else None) or {})
                 mark["niche_parked"] = utcnow().isoformat() + "Z"  # parked once: if the owner uses it anyway, it stays
@@ -400,16 +469,19 @@ def purge(limit: int = 20, dry: bool = False, also: list | None = None, also_pub
 
     out = {"dashboard": 0, "youtube": 0, "left_youtube": 0, "kept": [], "stopped": "", "dry": dry}
     with SessionLocal() as s:
+        # (a clip parked for a BLOCKED word is never deleted by this: the owner asked to delete off-niche clips, long
+        # before blocked words existed; blocked ones stay parked)
         parked = [c.id for c in s.query(Clip).filter(Clip.status == "draft", Clip.youtube_id.is_(None),
-                                                     Clip.error.like("Parked: off topic%"))]
+                                                     Clip.error.like("Parked: off topic%"))
+                  if BLOCKED_MARK not in (c.error or "")]
         cache, yt = {}, []
         for c in s.query(Clip).filter(Clip.youtube_id.isnot(None), Clip.removed_at.is_(None),
                                       Clip.status == "uploaded"):
             if c.destination_id not in cache:
                 cache[c.destination_id] = profile(s, c.destination_id) if c.destination_id else None
             p = s.get(Project, c.project_id)
-            if c.id in set(also or []) or (p is not None and why_off(cache[c.destination_id], p.title, p.tags,
-                                                                     p.channel_url, p.mode)):
+            why = why_off(cache[c.destination_id], p.title, p.tags, p.channel_url, p.mode) if p is not None else ""
+            if c.id in set(also or []) or (why and BLOCKED_MARK not in why):  # blocked-word videos: kept private, not deleted
                 if c.publish_at is None or c.publish_at > utcnow() or c.kept_private or (also_public and c.id in set(also or [])):
                     yt.append((c.id, c.destination_id, c.youtube_id, c.title or ""))
     out["left_youtube"] = len(yt)

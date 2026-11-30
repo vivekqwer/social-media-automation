@@ -166,6 +166,7 @@ class Clip(Base):
     hook_on = Column(Boolean)  # Shorts: open with the clip's best moment + big words (None/True = on; app/hookopen.py)
     hook_v = Column(Integer)  # what the finished video carries: None = made before it existed, 0 = without, -1 = failed, n = version
     hook_len = Column(Float)  # seconds of that opening in front of the clip in the finished video (0 = none)
+    cut_v = Column(Integer)  # Shorts start/end on a hard cut (render.CUT_VERSION): None = made before, 0 = not a Short, -1 = re-make failed
     reuploaded_as = Column(Integer)  # this video was deleted from YouTube and uploaded again as that clip
     removed_at = Column(DateTime)  # deleted from YouTube and removed from the dashboard by the owner (kept as history)
     live_noted = Column(Boolean)  # the owner was told this video went live

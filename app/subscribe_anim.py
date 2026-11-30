@@ -745,14 +745,17 @@ def _any_on() -> bool:
 
 
 def _needs(clip, cfg: dict, rcfg: dict | None = None) -> bool:
-    """A waiting clip whose finished video lacks the current look: the sticker, or the strong first second."""
+    """A waiting clip whose finished video lacks the current look: the sticker, the strong first second, or the
+    hard cuts of a Short (no fade from / to black)."""
     if clip.youtube_id or clip.pc_item_id or clip.status not in WAITING:
         return False
     if _needs_sticker(clip, cfg, rcfg):
         return True
     from . import hookopen
+    from .render import needs_cut
 
-    return hookopen.needs(clip)
+    # ... or a Short still made with the old fade from / to black (render.CUT_VERSION): whatever the two switches say
+    return hookopen.needs(clip) or needs_cut(clip)
 
 
 def _needs_sticker(clip, cfg: dict, rcfg: dict | None = None) -> bool:
@@ -824,19 +827,22 @@ def status() -> dict:
 
     from . import hookopen
 
+    from .render import needs_cut
+
     st = _rstate()
     on = _any_on()
-    rows = waiting() if on else []
+    rows = waiting()  # with both switches off: only Shorts that still carry the old fades (render.needs_cut)
     hook = [hookopen.needs(c) for c in rows]
-    # a clip without body.mp4 is rendered in full (download / helper PC); so is one that needs the opening without it
-    full = sum(1 for c, h in zip(rows, hook) if not (_files(c)[1] or (_files(c)[2] and not h)))
+    # a clip without body.mp4 is rendered in full (download / helper PC); so is one that needs the opening without it,
+    # and every Short that still fades from / to black (the fade is inside body.mp4)
+    full = sum(1 for c in rows if _needs_full(c))
     # one at a time; the next starts as soon as the render worker is free (new clips always go first). When the worker
     # is busy all the time, only the 2-minute tick starts one: minutes_if_busy
     secs = (len(rows) - full) * SECONDS_EACH + full * SECONDS_FULL + sum(hook) * hookopen.SECONDS_EXTRA
     return {"on": on, "waiting": len(rows), "need_full_render": full, "minutes": int(math.ceil(secs / 60)) if rows else 0,
             "minutes_if_busy": int(math.ceil(len(rows) * max(SECONDS_EACH, TICK_SECONDS) / 60)) if rows else 0,
             "done": st["done"], "failed": st["failed"], "stopped": st["stopped"], "full_render_waiting": len(st["pending"]),
-            "version": VERSION, "hook_waiting": sum(hook)}
+            "version": VERSION, "hook_waiting": sum(hook), "cut_waiting": sum(1 for c in rows if needs_cut(c))}
 
 
 def restart() -> dict:
@@ -850,6 +856,8 @@ def restart() -> dict:
                   .values(sub_anim_v=None))
         s.execute(update(Clip).where(Clip.hook_v == -1, Clip.status.in_(WAITING), Clip.youtube_id.is_(None))
                   .values(hook_v=None))  # the strong first second (hookopen.py) is tried again too
+        s.execute(update(Clip).where(Clip.cut_v == -1, Clip.status.in_(WAITING), Clip.youtube_id.is_(None))
+                  .values(cut_v=None))  # ... and the hard cuts of a Short (render.CUT_VERSION)
         s.commit()
     _rmod(lambda st: st.update(stopped=None, row=0))
     _start_next()
@@ -918,11 +926,13 @@ def _worker_idle(skip: tuple | None = None) -> bool:
 
 def _needs_full(c) -> bool:
     """Only a full render (download / helper PC) can give this clip the new look: no body.mp4, and no finished video
-    either, or it needs the strong first second (which cannot be laid over a finished video)."""
+    either, or it needs the strong first second (which cannot be laid over a finished video); or it is a Short that
+    still fades from / to black (the fade is inside body.mp4 itself: render.needs_cut)."""
     from . import hookopen
+    from .render import needs_cut
 
     d, body, out = _files(c)
-    return body is None and (out is None or hookopen.needs(c))
+    return (body is None and (out is None or hookopen.needs(c))) or needs_cut(c)
 
 
 def _upload_near(s, cid: int, did, publish_at, status: str, now) -> bool:
@@ -1065,9 +1075,7 @@ def _start_next(skip: tuple | None = None):
     """Hand the next waiting clip to the render worker if it is free. Returns its id or None."""
     from . import jobs
 
-    if not _any_on():
-        return None
-    st = _rstate()
+    st = _rstate()  # (no switch check here: with both switches off, waiting() only holds Shorts with the old fades)
     if st["stopped"] or st["active"] or not _worker_idle(skip):
         return None  # stopped, one is being made, or new clips / other work go first
     if _long_waits():
@@ -1087,8 +1095,6 @@ def remake_tick():
         recover_remakes()  # a re-make that died without giving its clip back
     if _rstate()["pending"] and _rmod(_follow):  # full renders started earlier: see how they ended (even when both
         return None  # switches are off now: such a clip must still get its video back)
-    if not _any_on():
-        return None
     return _start_next()
 
 
@@ -1119,7 +1125,10 @@ def _remake(cid: int) -> str:
             return "skip"
         from . import hookopen
 
+        from .render import needs_cut
+
         hook = hookopen.needs(c)  # the strong first second is missing too (or only that); asked while still waiting
+        cut = needs_cut(c)  # a Short with the old fade from / to black inside body.mp4: only a full render removes it
         was, aq, out_path = c.status, c.autoqueue, c.output_path
         _rmod(lambda st: st["active"].__setitem__(str(cid), {"was": was, "aq": aq, "out": out_path}))
         res = s.execute(update(Clip).where(Clip.id == cid, Clip.status == was, Clip.youtube_id.is_(None))
@@ -1132,18 +1141,18 @@ def _remake(cid: int) -> str:
         d, body, out = _files(c)
         result = "fail"
         try:
-            if body is not None:  # the clean video is still here: rebuild the finished one (opening + cover + sticker)
+            if body is not None and not cut:  # the clean video is here: rebuild the finished one (opening + cover + sticker)
                 from .render import apply_short_cover
 
                 apply_short_cover(c)
                 result = "fail" if c.sub_anim_v == -1 or (hook and c.hook_v == -1) else "ok"
-            elif out is not None and not hook and c.sub_anim_v in (None, 0):  # only the finished video, no sticker yet
+            elif out is not None and not hook and not cut and c.sub_anim_v in (None, 0):  # only the finished video, no sticker yet
                 p = plan_for(c, out)
                 if p is None:
                     c.sub_anim_v, result = 0, "ok"
                 elif burn(out.parent, out.name, p, out.name):
                     c.sub_anim_v, result = VERSION, "ok"
-            elif out is None or hook:  # no clean video on the server: the normal render (a missing source -> helper PC)
+            elif out is None or hook or cut:  # no clean video on the server: the normal render (a missing source -> helper PC)
                 s.execute(update(Clip).where(Clip.id == cid).values(status="draft"))
                 s.commit()
                 old = str(out) if out is not None else None  # the finished video it has now: given back if this fails
@@ -1178,7 +1187,7 @@ def _remake(cid: int) -> str:
         vals = {"status": was, "autoqueue": aq, "output_path": out_path,
                 "sub_anim_v": c.sub_anim_v if result == "ok" or (hook and c.hook_v == -1 and (c.sub_anim_v or 0) >= 0
                                                           and c.sub_anim_v is not None) else -1}
-        if body is not None:  # what apply_short_cover put in front of the clip (or that it failed)
+        if body is not None and not cut:  # what apply_short_cover put in front of the clip (or that it failed)
             vals.update(hook_v=-1 if hook and c.hook_v in (None, -1) else c.hook_v, hook_len=c.hook_len or 0.0)
         s.execute(update(Clip).where(Clip.id == cid, Clip.status == "rendering").values(**vals))
         s.commit()
@@ -1220,6 +1229,9 @@ def _follow(st: dict) -> bool:
                 continue  # still being made (the helper PC may be fetching its video)
             ok = (c.status in WAITING and c.sub_anim_v is not None and c.sub_anim_v >= 0
                   and (c.hook_v is None or c.hook_v >= 0))
+            from .render import lacks_cut
+
+            nocut = {"cut_v": -1} if lacks_cut(c) else {}  # still the old fades: not tried again by itself
             if c.status in WAITING:
                 s.execute(update(Clip).where(Clip.id == c.id).values(autoqueue=info.get("aq")))
             elif own and c.status in ("failed", "fetching"):  # never a draft: that is someone else's now (parked, edited)
@@ -1227,9 +1239,9 @@ def _follow(st: dict) -> bool:
                 # the finished video it had and waits for its upload as before — never left failed
                 s.execute(update(Clip).where(Clip.id == c.id, Clip.status == c.status)
                           .values(status=info.get("was") or "queued", output_path=info.get("path") or old, error=None,
-                                  autoqueue=info.get("aq"), hook_v=-1, fetch_since=None, publish_at=pub))
+                                  autoqueue=info.get("aq"), hook_v=-1, fetch_since=None, publish_at=pub, **nocut))
             elif not ok:
-                s.execute(update(Clip).where(Clip.id == c.id).values(sub_anim_v=-1, hook_v=-1))
+                s.execute(update(Clip).where(Clip.id == c.id).values(sub_anim_v=-1, hook_v=-1, **nocut))
             s.commit()
         st["pending"].pop(key, None)
         _count(st, ok, int(key))

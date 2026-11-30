@@ -251,6 +251,167 @@ def migrate_owner() -> dict:
     return out
 
 
+# ---------------------------------------------------------------- clips of one source video: never the same day
+SAME_SOURCE_GAP = 2  # days between two clips cut from the same source video, when the line allows it
+
+
+def source_key(project, project_id=None) -> str:
+    """What "the same source video" means: the YouTube video of the project (else the project itself)."""
+    vid = getattr(project, "video_id", None) if project is not None else None
+    return f"v:{vid}" if vid else f"p:{project_id if project_id is not None else getattr(project, 'id', None)}"
+
+
+def spread_order(items: list, slots: list, fixed: dict | None = None, tz: int = IST, gap: int = SAME_SOURCE_GAP) -> list:
+    """Pure. Who takes which slot (30 Nov 2026: three clips of one "Idli Recipe" video went public on one day).
+    items = [(clip id, source key)] in the line's order, slots = the publish times they hold together, earliest first
+    (same number), fixed = {source key: [local days]} of clips that keep their time (on YouTube, due soon, own times).
+    Returns the clip ids in the order they take the slots.
+
+    The line keeps its order; only a clip that clashes with another clip of its source video (same day = a hard clash,
+    fewer than `gap` days apart = a soft one) changes places with the NEAREST clip of another video — later ones
+    first — where it clashes with nothing; if there is no such place, with the nearest one where it clashes less. The
+    other clip must not get worse by the exchange. So: only exchanges (a slot is NEVER left empty or added because of
+    this rule), few clips move and only a little, clips of ONE video alone keep their order, and when the line cannot
+    satisfy the rule the rest stays as it is. Repeated until nothing changes: a second run changes nothing."""
+    from datetime import timedelta
+
+    n = min(len(items), len(slots))
+    order = [tuple(x) for x in items[:n]]  # order[k] takes slots[k]
+    days = [(t - timedelta(minutes=tz)).date() for t in slots[:n]]  # the local day of a naive-UTC time
+    fixed = fixed or {}
+    pos: dict = {}
+    for k, (_cid, key) in enumerate(order):
+        pos.setdefault(key, []).append(k)
+
+    def pen(a, b) -> int:
+        d = abs((a - b).days)
+        return 100 if d == 0 else 1 if d < gap else 0
+
+    def cost(key, k: int, d) -> int:
+        """How much the clip of video `key` at place k would clash on day d (with the video's other clips)."""
+        return sum(pen(d, days[m]) for m in pos[key] if m != k) + sum(pen(d, x) for x in fixed.get(key, ()))
+
+    for _round in range(60):  # every exchange lowers the total clash: this ends by itself
+        changed = False
+        for i in range(n):
+            ki = order[i][1]
+            ci = cost(ki, i, days[i])
+            if not ci:
+                continue
+            best = None
+            for clean in (True, False):  # first a place without any clash, then any better place
+                for dist in range(1, n):
+                    for j in (i + dist, i - dist):
+                        if not 0 <= j < n or order[j][1] == ki or days[j] == days[i]:
+                            continue
+                        ni = cost(ki, i, days[j])
+                        if ni >= ci or (clean and ni):
+                            continue
+                        kj = order[j][1]
+                        if cost(kj, j, days[i]) > cost(kj, j, days[j]):
+                            continue  # the other clip must not get worse
+                        best = j
+                        break
+                    if best is not None:
+                        break
+                if best is not None:
+                    break
+            if best is None:
+                continue
+            kj = order[best][1]
+            order[i], order[best] = order[best], order[i]
+            pos[ki][pos[ki].index(i)] = best
+            pos[kj][pos[kj].index(best)] = i
+            changed = True
+        if not changed:
+            break
+    return [cid for cid, _k in order] + [x[0] for x in items[n:]]
+
+
+def _fixed_days(s, dest, moving: set, lo, hi, tz: int, gap: int = SAME_SOURCE_GAP) -> dict:
+    """{source key: [local days]} of this channel's videos that keep their publish time between lo and hi (+- gap days):
+    on YouTube (public lately or scheduled), due soon, with their own times. Removed / kept-private ones do not count."""
+    from datetime import timedelta
+
+    from .autopilot import HOLDS_SLOT
+    from .db import Clip, Project
+
+    out: dict = {}
+    pad = timedelta(days=gap + 1)
+    rows = s.query(Clip.id, Clip.project_id, Clip.publish_at).filter(
+        Clip.destination_id == dest, Clip.status.in_(HOLDS_SLOT), Clip.publish_at.isnot(None),
+        Clip.publish_at.between(lo - pad, hi + pad), Clip.removed_at.is_(None), Clip.kept_private.isnot(True)).all()
+    for cid, pid, t in rows:
+        if cid in moving:
+            continue
+        out.setdefault(source_key(s.get(Project, pid), pid), []).append((t - timedelta(minutes=tz)).date())
+    return out
+
+
+def spread_sources(dest_id=None, dry: bool = False, s=None) -> dict:
+    """The SAME publish times, handed out again among the waiting clips of a channel so that two clips of one source
+    video are not on the same day (2 days apart when the line allows it): spread_order. Only clips not on YouTube,
+    more than FILL_LEAD_H hours away, without their own times (viral picks, PC folder, long videos, films). Database
+    only (no YouTube call); every time stays taken, so no slot is ever empty because of it. Called after new clips got
+    their slots (autopilot) — respace_waiting does the same while it re-spaces. All or nothing per channel."""
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from .autopilot import SLOT_LOCK
+    from .db import Clip, Project
+
+    v = _posts()
+    tz = int(v.get("tz_offset") if v.get("tz_offset") is not None else IST)
+    own = s is None
+    s = s or SessionLocal()
+    out = {"moved": 0, "channels": 0, "dry": dry}
+    try:
+        with SLOT_LOCK:
+            now = utcnow()
+            base = now + timedelta(hours=FILL_LEAD_H)
+            viral = {i for (i,) in s.query(Channel.id).filter(Channel.kind == "viral")}
+            cond = [Clip.status.in_(WAITING), Clip.youtube_id.is_(None), Clip.publish_at.isnot(None), Clip.publish_at > base]
+            dests = [dest_id] if dest_id is not None else [d for (d,) in s.query(Clip.destination_id).filter(*cond).distinct()]
+            for dest in dests:
+                rows = s.query(Clip).filter(Clip.destination_id == dest, *cond).order_by(Clip.publish_at, Clip.id).all()
+                items, was, status = [], {}, {}
+                for c in rows:
+                    p = s.get(Project, c.project_id)
+                    if (c.kw or {}).get("basis") or (p is not None and p.channel_ref in viral):
+                        continue  # these follow their own times
+                    items.append((c.id, source_key(p, c.project_id)))
+                    was[c.id], status[c.id] = c.publish_at, c.status
+                if len(items) < 2:
+                    continue
+                slots = [was[cid] for cid, _k in items]
+                fixed = _fixed_days(s, dest, set(was), slots[0], slots[-1], tz)
+                order = spread_order(items, slots, fixed, tz)
+                changes = [(cid, slot) for cid, slot in zip(order, slots) if was[cid] != slot]
+                if not changes:
+                    continue
+                if not dry:
+                    good = True
+                    for cid, slot in changes:
+                        r = s.execute(update(Clip).where(Clip.id == cid, Clip.status == status[cid], Clip.youtube_id.is_(None),
+                                                         Clip.publish_at == was[cid]).values(publish_at=slot))
+                        if r.rowcount != 1:  # one changed meanwhile (uploading, edited): leave this channel as it was
+                            good = False
+                            break
+                    if not good:
+                        s.rollback()
+                        continue
+                    s.commit()
+                out["moved"] += len(changes)
+                out["channels"] += 1
+    finally:
+        if own:
+            s.close()
+    if out["moved"] and not dry:
+        log.info("same source video apart: %s waiting clip(s) changed places", out["moved"])
+    return out
+
+
 # ---------------------------------------------------------------- waiting clips onto the new daily times, now
 WAITING = ("fetching", "rendering", "draft", "rendered", "queued")
 FILL_LEAD_H = 48  # the first moved slot is at least this far away (the clip still has to be made / uploaded)  # holds a slot, not on YouTube yet
@@ -261,7 +422,8 @@ def respace_waiting(dry: bool = False, times: str | None = None, tz: int | None 
     Every clip that holds a future slot but is NOT on YouTube yet gets the next free slot of the new daily times, per
     channel, in its current order, from two days ahead. Videos already on YouTube keep their time (changing it costs a
     YouTube update each) and count toward their day: a day holds up to n videos (27 Nov 2026: five a day), never two
-    at the same time. Same order, same clips; a second run changes nothing.
+    at the same time. Same clips, in their order — except that two clips of the same source video are kept off the same
+    day (2 days apart when the line allows it: spread_order; never an empty slot for it). A second run changes nothing.
     ahead=True (the hourly pull_forward_due): clips due within the next FILL_LEAD_H hours are left where they are
     (they count toward their day) — only the line further ahead closes up."""
     from collections import Counter
@@ -292,9 +454,10 @@ def respace_waiting(dry: bool = False, times: str | None = None, tz: int | None 
             rows = (s.query(Clip).filter(Clip.destination_id == dest, Clip.status.in_(WAITING), Clip.youtube_id.is_(None),
                                          Clip.publish_at.isnot(None), Clip.publish_at > now)
                     .order_by(Clip.publish_at, Clip.id).all())
-            keep = set()
+            keep, src = set(), {}
             for c in rows:  # these follow their own times (viral picks, the PC folder's 18:00, own-topic best hours)
                 p = s.get(Project, c.project_id)
+                src[c.id] = source_key(p, c.project_id)
                 if (c.kw or {}).get("basis") or (p is not None and p.channel_ref in viral):  # PC-folder clips follow it too
                     keep.add(c.id)
                 elif ahead and c.publish_at < now + timedelta(hours=FILL_LEAD_H):
@@ -336,6 +499,11 @@ def respace_waiting(dry: bool = False, times: str | None = None, tz: int | None 
                 plan.append((c.id, c.status, old[c.id], slot))
                 prev = slot
             s.rollback()  # nothing is kept from the planning pass; the real change is one guarded update per clip
+            # the slots are fixed now; who takes which: clips of the same source video never on one day (spread_order)
+            slots, stat = [x[3] for x in plan], {x[0]: x[1] for x in plan}
+            fixed = _fixed_days(s, dest, set(old), slots[0], slots[-1], tz)
+            order = spread_order([(x[0], src[x[0]]) for x in plan], slots, fixed, tz)
+            plan = [(cid, stat[cid], old[cid], slot) for cid, slot in zip(order, slots)]
             moved = 0
             if not dry:
                 for cid, status, was, slot in plan:

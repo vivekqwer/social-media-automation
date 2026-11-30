@@ -418,7 +418,8 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
               <div class="cb sm" style="line-height:1.7">
                 <div id="gf-hook"><b>Hook titles</b> — short titles that make people curious, in your channel's title language. Clips cut from the same video get different titles. Your own videos and titles you edited stay as they are.</div>
                 <div id="gf-retitle"><b>Scheduled videos get the new titles</b> — videos already on YouTube but not public yet, <span id="gf-rt-n">up to 20 a day</span>. Uploads always come first.</div>
-                <div id="gf-niche"><b>One topic per channel</b> — clips clearly off your channel's topic are parked (never deleted) and such videos are skipped. <span id="gf-nz-n"></span></div>
+                <div id="gf-niche"><b>One topic per channel</b> — clips clearly off your channel's topic are parked (never deleted) and such videos are skipped. <span id="gf-nz-n"></span>
+                  <div id="gf-nzset" class="row hide" style="gap:8px;margin-top:6px;flex-wrap:wrap;align-items:flex-end"><label class="f" style="margin:0"><span class="mut">Super Admin — channel</span><select id="gf-nzd" style="width:auto"></select></label><label class="f" style="margin:0;flex:1;min-width:150px"><span class="mut">Its topic words</span><input id="gf-nzw" maxlength="2000" placeholder="e.g. food"></label><label class="f" style="margin:0;flex:1;min-width:150px"><span class="mut">Never post videos about</span><input id="gf-nzb" maxlength="2000" placeholder="e.g. beef"></label><button class="btn sm" id="gf-nzgo">Save</button></div></div>
                 <div id="gf-short"><b>Shorter clips</b> — new sources make 20-second clips that end at a pause in the speech when captions are there.</div>
                 <div id="gf-hookopen" class="row" style="gap:10px;align-items:flex-start;flex-wrap:nowrap;margin-top:4px"><img id="gf-ho-img" alt="How a Short opens" style="width:72px;height:128px;object-fit:cover;border-radius:8px;flex:none;background:#26303d"><div><b>Strong first second</b> — every Short opens with its most exciting moment (about 1.5 s, picked from the most-replayed part, the loudest and busiest moment) with 2–4 big words from the thumbnail, then plays from its normal start. The title band with your face stays. Clips waiting to upload get it by themselves, one at a time; upload times stay the same. <span id="gf-ho-n" class="mut"></span></div></div>
                 <div id="gf-posts" class="mut"></div>
@@ -1579,9 +1580,22 @@ async function loadGrowth(){try{const r=await api('/api/settings/growth'),on=r.o
   if(on['clips.hook_open']){const im=$('#gf-ho-img');if(im&&!im.getAttribute('src'))im.src='/api/hook-open/preview.jpg';const ho=r.hook_open||{};$('#gf-ho-n').textContent=ho.stopped?ho.stopped:ho.waiting?`${ho.waiting} waiting clip(s) still to get it (about ${ho.minutes} min when the server is free).`:''}
   if(r.retitle)$('#gf-rt-n').textContent=`up to ${r.retitle.per_day} a day (${r.retitle.done} done so far, ${r.retitle.today} today)`;
   const nz=r.niche||{};$('#gf-nz-n').textContent=nz.at?`Last check ${when(nz.at)}: ${nz.parked||0} parked.`:'';
+  nzAdmin(!!on['niche.guard']);
   const p=r.posts||{};$('#gf-posts').textContent=p.n?`Public posts a day: ${p.n} (${p.times} India time).`:'';
   const ps=$('#gf-pset'),pn=$('#gf-pn');if(ps&&pn){const sup=ME&&ME.role==='super';ps.classList.toggle('hide',!sup);
     if(sup){const ch=p.choices||{};pn.innerHTML=[1,2,3,4,5].map(k=>`<option value="${k}">${k} a day${ch[k]?' — '+esc(ch[k]):''}</option>`).join('');pn.value=String(p.n||2)}}}catch(e){}}
+let NZ_ROWS=[];
+function nzFill(){const row=NZ_ROWS.find(x=>String(x.dest_id)===$('#gf-nzd').value)||{};$('#gf-nzw').value=row.words||'';$('#gf-nzb').value=row.blocked||''}
+async function nzAdmin(on){const box=$('#gf-nzset');if(!box)return;const sup=on&&ME&&ME.role==='super';box.classList.toggle('hide',!sup);if(!sup)return;
+  try{const r=await api('/api/admin/niche-guard');NZ_ROWS=r.channels||[];const sel=$('#gf-nzd'),keep=sel.value;
+    sel.innerHTML=NZ_ROWS.map(x=>`<option value="${x.dest_id}">${esc(x.channel||('Channel '+x.dest_id))}</option>`).join('');
+    if(keep&&NZ_ROWS.some(x=>String(x.dest_id)===keep))sel.value=keep;
+    if(document.activeElement!==$('#gf-nzw')&&document.activeElement!==$('#gf-nzb'))nzFill()}catch(e){box.classList.add('hide')}}
+$('#gf-nzd').onchange=nzFill;
+$('#gf-nzgo').onclick=()=>once(async()=>{const dest_id=+$('#gf-nzd').value;if(!dest_id){toast('Connect a channel first');return}
+  const r=await api('/api/admin/niche-guard','POST',{dest_id,words:$('#gf-nzw').value.trim(),blocked:$('#gf-nzb').value.trim()});
+  NZ_ROWS=(r.preview&&r.preview.channels)||NZ_ROWS;const row=NZ_ROWS.find(x=>x.dest_id===dest_id)||{};
+  toast(row.off&&row.off.length?`Saved — ${row.off.length} waiting clip(s) are off topic now; they are parked at the next check (never deleted)`:'Saved')},$('#gf-nzgo'));
 $('#gf-pgo').onclick=()=>once(async()=>{const n=+$('#gf-pn').value;
   if(!confirm(`${n} public posts a day for this copy?
 
