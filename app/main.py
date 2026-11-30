@@ -4595,7 +4595,14 @@ def _collect_jobs(can, room: dict, llm: bool, knows_ai: bool, now) -> list[dict]
             botpause.sent(now)  # the single download after a pause: the next waits for its answer
 
     with SessionLocal() as s:
-        for c in s.query(Clip).filter(Clip.status == "fetching").order_by(Clip.id).limit(20):
+        # reels / own videos and YouTube downloads are read separately: during a bot-check pause the waiting YouTube clips
+        # must not fill the window of 20 and starve the jobs that never ask YouTube
+        waiting = s.query(Clip).join(Project, Project.id == Clip.project_id).filter(Clip.status == "fetching")
+        rows = waiting.filter(Project.mode == "original").order_by(Clip.id).limit(20).all()
+        if yt_ok():
+            rows += waiting.filter((Project.mode.is_(None)) | (Project.mode != "original")).order_by(Clip.id).limit(20).all()
+        rows.sort(key=lambda c: c.id)
+        for c in rows:
             if not fits(dl=True) or not free(c.job_lease):
                 continue
             if _longvideo.is_long(c):

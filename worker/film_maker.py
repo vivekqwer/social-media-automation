@@ -589,7 +589,7 @@ def make(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, prog=None)
         else:
             photos, has_map = gather_photos(script, proj, job, job.get("_server", ""), job.get("_headers", {}), log)
         prog("making the voice")
-        timing = make_voice(script, voice, proj, ffmpeg, log)
+        timing, voice = voice_or_standard(script, voice, proj, ffmpeg, log, job, {})
         plan = prepare(script, photos, has_map, timing, proj, fmt, seed + attempt)
         prog("checking the draft frames")
         probs, probe_ts = draft_review(script, timing, plan, proj, ffmpeg, size, cap, None if owner else job.get("last_structure"))
@@ -667,6 +667,56 @@ def owner_token(headers: dict | None) -> bool:
     return bool(tok) and not re.match(r"^t\d{1,9}\.", tok)
 
 
+OMNI_S_PER_CHAR = 10.5  # measured 30 Nov: 483 characters (7 Hindi lines) in 5,076 s incl. the model load, CPU shared
+
+
+class OmniTimeout(RuntimeError):
+    """The saved voice ran past its time: the film is made with the standard voice instead (never OmniVoice again)."""
+
+    def __init__(self, msg: str, seconds: float):
+        super().__init__(msg)
+        self.seconds = seconds
+
+
+OMNI_GAVE_UP: set = set()  # films (clip ids) whose saved voice timed out on this PC: their next try uses edge-tts at once
+
+
+def omni_timeout(texts: list[str]) -> float:
+    """Twice the measured time for this much text (+10 min for the model load): longer text, longer wait."""
+    return 600 + 2 * OMNI_S_PER_CHAR * sum(len(t) for t in texts)
+
+
+def _kill_tree(proc):
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, **HIDE)
+        else:
+            proc.kill()
+    finally:
+        try:
+            proc.wait(timeout=30)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def voice_or_standard(script: dict, voice: str, proj: pathlib.Path, ffmpeg: str, log, job: dict, times: dict) -> tuple[dict, str]:
+    """The narration (timing) and the voice really used: the saved voice, or after it timed out once for this film the
+    standard edge-tts voice of the film's language (the credits then say so; the time spent counts in total_s)."""
+    from app import film_plan as fp
+
+    std = fp.VOICES.get(job.get("lang") or "en", fp.VOICES["en"])
+    if voice.startswith("omni:") and job.get("clip_id") in OMNI_GAVE_UP:
+        log("film: the saved voice timed out for this film before: the standard voice")
+        voice = std
+    try:
+        return make_voice(script, voice, proj, ffmpeg, log), voice
+    except OmniTimeout as e:
+        OMNI_GAVE_UP.add(job.get("clip_id"))
+        times["omni_timeout_s"] = round(e.seconds)
+        log(f"film: {e} - made with the standard voice {std} instead")
+        return make_voice(script, std, proj, ffmpeg, log), std
+
+
 def omni_lines(texts: list[str], voice: str, out: pathlib.Path, log, timeout: float | None = None) -> list[pathlib.Path]:
     """One take per line in a saved voice (worker/omni_lines.py in the OmniVoice venv, one at a time)."""
     out.mkdir(parents=True, exist_ok=True)
@@ -674,14 +724,19 @@ def omni_lines(texts: list[str], voice: str, out: pathlib.Path, log, timeout: fl
     lj.write_text(json.dumps(texts, ensure_ascii=False), encoding="utf-8")
     py = OMNI_STUDIO / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     env = {**os.environ, "HF_HOME": os.environ.get("HF_HOME", r"D:\DevCache\huggingface"), "PYTHONUTF8": "1"}
-    timeout = timeout or (1800 + 600 * len(texts))  # measured: 8-12 min per ~30 s of speech on a busy 2-core PC
+    timeout = timeout or omni_timeout(texts)
     t0 = time.time()
     one = ["--one-take"] if os.environ.get("CLIPSTUDIO_OMNI_PER_LINE") != "1" else []  # one take + cut at the pauses
-    r = subprocess.run([str(py), str(OMNI_SCRIPT), "--studio", str(OMNI_STUDIO), "--voice", voice, "--lines", str(lj),
-                        "--out", str(out), *one], capture_output=True, text=True, timeout=timeout, env=env, **HIDE)
+    proc = subprocess.Popen([str(py), str(OMNI_SCRIPT), "--studio", str(OMNI_STUDIO), "--voice", voice, "--lines", str(lj),
+                             "--out", str(out), *one], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, **HIDE)
+    try:
+        so, se = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)  # the venv's python.exe starts the real interpreter as a child: end both
+        raise OmniTimeout(f"the saved voice took longer than {timeout / 60:.0f} min", time.time() - t0)
     files = [out / f"seg{i:02d}.wav" for i in range(1, len(texts) + 1)]
-    if r.returncode != 0 or not all(f.exists() for f in files):
-        raise RuntimeError("the saved voice could not be made: " + (r.stderr or r.stdout or "")[-300:])
+    if proc.returncode != 0 or not all(f.exists() for f in files):
+        raise RuntimeError("the saved voice could not be made: " + (se or so or "")[-300:])
     log(f"film: voice {voice} (OmniVoice) for {len(texts)} lines in {time.time() - t0:.0f}s")
     return files
 
@@ -819,24 +874,25 @@ class YTBlocked(RuntimeError):
 
 
 # clipstudio_worker.start_film puts its own yt_held / yt_blocked / yt_fine here: ONE wait for clips and films alike
-YT_GATE = {"held": lambda: False, "blocked": lambda: None, "fine": lambda: None}
+YT_GATE = {"held": lambda: False, "blocked": lambda: None, "fine": lambda: None, "slot": __import__("contextlib").nullcontext}
 BOT_TEXT = "YouTube is asking this PC to prove it is not a robot (bot check). Not asked again for now."
 
 
 def _yt(fn, *a, **k):
     """Every download of this file that asks YouTube goes through here (never while the helper waits after a bot check;
     a bot-check answer starts that wait for all of the helper's jobs and stops the film)."""
-    if YT_GATE["held"]():
-        raise YTBlocked(BOT_TEXT)
-    try:
-        out = fn(*a, **k)
-    except Exception as e:  # noqa: BLE001
-        from app.ingest import is_bot_block
+    with YT_GATE["slot"]():  # the PC's single YouTube turn (clip downloads wait for it too), 5-20 s after the last one
+        if YT_GATE["held"]():  # (checked inside the turn: a clip download may have met the bot check meanwhile)
+            raise YTBlocked(BOT_TEXT)
+        try:
+            out = fn(*a, **k)
+        except Exception as e:  # noqa: BLE001
+            from app.ingest import is_bot_block
 
-        if is_bot_block(e):
-            YT_GATE["blocked"]()
-            raise YTBlocked(BOT_TEXT) from e
-        raise
+            if is_bot_block(e):
+                YT_GATE["blocked"]()
+                raise YTBlocked(BOT_TEXT) from e
+            raise
     YT_GATE["fine"]()
     return out
 
@@ -1182,7 +1238,7 @@ def make_footage(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, pr
         raise RuntimeError(scout["check"]["note"])  # never a film of something else (the card suggests the next topic)
     prog("making the voice")
     t = time.time()
-    timing = make_voice(script, voice, proj, ffmpeg, log)
+    timing, voice = voice_or_standard(script, voice, proj, ffmpeg, log, job, times)
     times["voice_s"] = round(time.time() - t, 1)
     t = time.time()
     sources_l = scout["sources"]

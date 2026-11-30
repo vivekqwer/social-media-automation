@@ -244,22 +244,35 @@ def per_day_now(cfg: dict) -> tuple[int, str]:
     return n, ""
 
 
-def place(s, dest_id: int, target: datetime) -> dict:
-    """The publish slot: longvideo.place (the Pacific day keeps quota.capacity(); a Short of that day moves to the end
-    of its line when the day is full) — and never two films on one Pacific day."""
-    from . import longvideo, quota
+def ist_day(t: datetime):
+    """The India day of a naive-UTC time (films are planned by India days: 13:00 and 19:00 IST)."""
+    return t.replace(tzinfo=timezone.utc).astimezone(IST).date()
 
+
+def place(s, dest_id: int, target: datetime, fmt: str = "short", per_day: int = 1) -> dict:
+    """The publish slot: longvideo.place (the Pacific day keeps quota.capacity(); a Short of that day moves to the end
+    of its line when the day is full; never two videos in one minute). A story Short: at most per_day story Shorts on
+    one INDIA day (13:00 and 19:00 IST of one India day fall on two different Pacific days, and 13:00 IST of the next
+    day on the same Pacific day as 19:00 IST: counting by Pacific day halved "2 a day"); it may share the weekly long
+    video's day. A 16:9 film is the day's long video (longvideo.place: never two on one Pacific day)."""
+    from . import longvideo
+
+    long_fmt = fmt == "long"
     for k in range(LATE_DAYS + 1):
-        res = longvideo.place(s, dest_id, target + timedelta(days=k))
+        res = longvideo.place(s, dest_id, target + timedelta(days=k), long=long_fmt)
         if res.get("skipped"):
             return res
-        pday = quota.pt_day_of(res["slot"])
-        clash = [c for c in films(s) if c.id and c.publish_at and c.status != "failed" and quota.pt_day_of(c.publish_at) == pday]
-        if not clash:
+        if long_fmt:
+            res["late_days"] = res.get("late_days", 0) + k
+            return res
+        day = ist_day(res["slot"])
+        same = [c for c in films(s) if c.id and c.publish_at and c.status != "failed" and not is_long_film(c)
+                and ist_day(c.publish_at) == day]
+        if len(same) < max(1, int(per_day)) and not any(abs((c.publish_at - res["slot"]).total_seconds()) < 60 for c in same):
             res["late_days"] = res.get("late_days", 0) + k
             return res
         s.rollback()
-    return {"skipped": "every day of the next week already has a film"}
+    return {"skipped": "every day of the next week already has its story films"}
 
 
 # ---------------------------------------------------------------- topics
@@ -412,7 +425,7 @@ def _remember_topic(topic: str, dish: str, cid: int, now: datetime):
 def _frames_for(s, dest_id: int, dish: str) -> list[dict]:
     """Up to 4 of the channel's own licensed clips (CC BY / the creator's permission) whose video is on the server:
     a frame of each is the helper's fallback picture when Commons has too few photos (credited like the clip)."""
-    from .longvideo import _licensed
+    from .longvideo import _licensed, problem
     from .metadata import LICENSE_LINE
 
     out = []
@@ -424,8 +437,8 @@ def _frames_for(s, dest_id: int, dish: str) -> list[dict]:
     for c, p in rows:
         if len(out) >= 4:
             break
-        if not _licensed(p) or blocked_word(dest_id, p.title or "", p.tags or [], prof):
-            continue
+        if not _licensed(p) or problem(c, p) or blocked_word(dest_id, p.title or "", p.tags or [], prof):
+            continue  # (problem: the creator on the never-use list after a strike, removed / rejected on YouTube, ...)
         src = next((x for x in (Path(DATA_DIR) / "clips" / str(c.id) / "body.mp4", Path(c.output_path or "")) if str(x) and x.exists()), None)
         if src is None:
             continue
@@ -440,7 +453,7 @@ def _footage_for(s, dest_id: int, dish: str, limit: int = 6) -> list[dict]:
     """Sections of the channel's own licensed source videos (CC BY, or the creator's permission note): the real food
     footage under a film. The helper downloads each section itself (the same download as a clip's) and credits it like
     the clip. The dish's own videos first."""
-    from .longvideo import _licensed
+    from .longvideo import _licensed, problem
     from .metadata import LICENSE_LINE
 
     out, seen = [], set()
@@ -456,6 +469,11 @@ def _footage_for(s, dest_id: int, dish: str, limit: int = 6) -> list[dict]:
     rows.sort(key=lambda cp: 0 if match(cp[1]) else 1)
     prof = _blocked_prof(dest_id)
     rows = [cp for cp in rows if not blocked_word(dest_id, cp[1].title or "", cp[1].tags or [], prof)]  # a blocked word
+    # the same checks as a clip in a long video (longvideo.problem): a creator on the never-use list after a strike, a clip
+    # removed / rejected / blocked on YouTube, kept private, its licence, the quality check — never under a film
+    bad_vid = {cp[1].video_id for cp in rows if problem(*cp) in ("creator on the never-use list", "licence does not allow reuse",
+                                                                 "removed / rejected / blocked on YouTube")}
+    rows = [cp for cp in rows if cp[1].video_id not in bad_vid and not problem(*cp)]
     per_video: dict = {}  # in a source video's title or tags keeps it out of the films too (niche_guard.blocked_hit)
     matched = sum(1 for _c, p in rows if match(p))
     scans: dict = {}  # the whole of each licensed video about the dish (CC BY / permission cover all of it): the helper
@@ -508,7 +526,7 @@ def plan(fmt: str, target: datetime | None, by: str = "timed", cfg: dict | None 
             return {"skipped": f"every topic was used in the last {REPEAT_DAYS} days"}
         placed = {"slot": None, "moved": None}
         if target is not None:
-            placed = place(s, did, target)
+            placed = place(s, did, target, fmt, max(1, per_day_now(cfg)[0]))
             if placed.get("skipped"):
                 s.rollback()
                 _note(skipped=f"Film for {_iso(target)[:10]} skipped: {placed['skipped']}", tried=_iso(now))
@@ -776,12 +794,12 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
         rows.sort(key=lambda c: (0 if c.kw["film"].get("state") in STORY else 1, c.publish_at or now, c.id))
         from . import botpause
 
-        yt_wait = botpause.allowed(now) is not None  # YouTube's bot check: a pause, or the careful one-at-a-time start after it
+        yt = botpause.allowed(now)  # YouTube's bot check: None = as usual, 0 = paused (or the careful probe is out), 1 = one
         for c in rows:
             f = dict(c.kw["film"])
             story = f.get("state") in STORY
-            if yt_wait and needs_youtube(f):  # the film maker downloads the channel's own videos from YouTube (the whole
-                continue  # video at 144p + the dish stretches): held like every clip download until downloads work again
+            if yt == 0 and needs_youtube(f):  # the film maker downloads the channel's own videos from YouTube (the whole
+                continue  # video at 144p + the dish stretches): held like every clip download while the pause runs
             if int(f.get("tries") or 0) >= MAX_TRIES:
                 lose_day(s, c, f"The helper PC could not make this film ({MAX_TRIES} tries): " + (f.get("error") or "unknown error"))
                 continue
@@ -790,14 +808,17 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
             c.kw = {**c.kw, "film": f}
             c.job_lease = now
             s.commit()
+            if yt == 1 and needs_youtube(f):  # after the pause ended by its own time: this film is the one careful download
+                botpause.sent(now)  # (the next waits for its answer; a delivered film ends the series: deliver -> success)
             frames = [{"url": f"/api/worker/film-frame/{c.id}/{i}", **{k: x[k] for k in ("what", "credit", "license", "source")}}
-                      for i, x in enumerate(f.get("frames") or [])]
+                      for i, x in enumerate(f.get("frames") or []) if not source_blocked(s, x)]
             voice = f["voice"]
             if str(voice).startswith("omni:") and not omni_allowed():  # the CC-BY-NC voices: the owner's copy only
                 voice = fp.VOICES.get(f["lang"], fp.VOICES["en"])
             job = {"type": "film", "stage": "story" if story else "make", "clip_id": c.id, "topic": f["topic"],
                    "dish": f.get("dish"), "format": f["format"], "lang": f["lang"], "voice": voice,
-                   "style": f.get("style", "footage"), "footage": f.get("footage") or [],
+                   "style": f.get("style", "footage"),
+                   "footage": [x for x in f.get("footage") or [] if not source_blocked(s, x)],  # struck since the plan: out
                    "structure": f.get("structure"), "last_structure": f.get("last_structure"), "frames": frames,
                    "prefer_seed": not f.get("ask"),  # unchecked films use the hand-checked story of a seeded topic
                    "dish_ok": bool(f.get("dish_ok")),  # the owner saw "not enough footage" in the review and made it anyway
@@ -811,6 +832,78 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
             return [job]
         s.commit()
     return []
+
+
+def source_blocked(s, ref: dict) -> str:
+    """Why an offered footage window / clip frame (from the channel's own clips) may no longer be used: its creator is on
+    the never-use list after a strike, or its licence no longer allows reuse. '' = fine."""
+    from . import strikes
+    from .longvideo import _licensed
+
+    c = s.get(Clip, int(ref.get("clip") or 0)) if ref.get("clip") else None
+    p = s.get(Project, c.project_id) if c is not None and c.project_id else None
+    if p is None and ref.get("video_id"):
+        p = s.query(Project).filter(Project.video_id == ref["video_id"]).first()
+    if p is None:
+        return ""
+    if strikes.is_blocked(p.channel_url):
+        return f"creator on the never-use list ({p.channel or p.channel_url or 'a creator'})"
+    if not _licensed(p):
+        return "licence does not allow reuse"
+    return ""
+
+
+def film_sources_blocked(s, c) -> str:
+    """A made film: does it use footage / a frame of a creator now on the never-use list (or whose licence changed)?"""
+    f = c.kw.get("film") or {}
+    used = {str(x.get("source") or "") for x in f.get("photos") or [] if x.get("own_clip")}
+    for ref in list(f.get("footage") or []) + list(f.get("frames") or []):
+        if str(ref.get("source") or "") in used:
+            why = source_blocked(s, ref)
+            if why:
+                return why
+    return ""
+
+
+FILM_HELD = "Held: this film uses footage of a creator on the never-use list after a strike ({why}), so it is not uploaded. Discard it, or make the film again."
+
+
+FILM_MAX = 900 * 1024 * 1024  # a film upload (the mp4 + 3 thumbnails + meta)
+STORY_MAX = 80 * 1024 * 1024  # a story upload (photo previews + a voice sample)
+PIC_MAX = 6 * 1024 * 1024  # one thumbnail / preview
+DISK_SPARE = 200 * 1024 * 1024  # left free on the server's disk after a film upload (it had 0.7 GB free on 30 Nov)
+
+
+def upload_gate(request, cid: int, limit: int):
+    """A helper's film / story upload: refused BEFORE its body is read when it is too large or the server's disk cannot
+    take it (the form parser spools every part to a temporary file first, then the film is written: twice the size). A
+    short disk is not the film's fault: its try is given back and it waits."""
+    import shutil
+
+    from fastapi import HTTPException
+
+    try:
+        n = int(request.headers.get("content-length") or "")
+    except ValueError:
+        raise HTTPException(411, "the upload must say its size (Content-Length)")
+    if n > limit:
+        raise HTTPException(413, f"the upload is too large ({n // 2**20} MB, at most {limit // 2**20} MB)")
+    try:
+        free = shutil.disk_usage(DATA_DIR).free
+    except OSError:
+        free = None
+    if free is not None and free < 2 * n + DISK_SPARE:
+        with SessionLocal() as s:
+            c = s.get(Clip, cid)
+            if c is not None and is_film(c) and c.kw["film"].get("state") in ("making", "story_making"):
+                f = dict(c.kw["film"])
+                f.update(state="story_wanted" if f["state"] == "story_making" else "wanted", lease=None,
+                         tries=max(0, int(f.get("tries") or 0) - 1),
+                         progress={"stage": f"waiting: the server's disk is short ({free // 2**20} MB free)", "pct": None,
+                                   "at": _iso(utcnow())})
+                c.kw, c.job_lease = {**c.kw, "film": f}, None
+                s.commit()
+        raise HTTPException(507, f"the server's disk is short ({free // 2**20} MB free, {(2 * n + DISK_SPARE) // 2**20} MB needed)")
 
 
 def needs_youtube(f: dict) -> bool:
@@ -960,7 +1053,11 @@ def deliver_story(cid: int, meta_raw: str, files: dict) -> dict:
                            "at": _iso(utcnow())})
         c.kw = {**c.kw, "film": f}
         s.commit()
-        return {"ok": True, "state": f["state"]}
+    if needs_youtube(f) and (meta.get("dish_look") or {}).get("have") is not None:
+        from . import botpause  # the story stage looked through the channel's videos on YouTube: downloads work again
+
+        botpause.success()
+    return {"ok": True, "state": f["state"]}
 
 
 def _dish_view(v) -> dict | None:
@@ -1030,10 +1127,11 @@ def first_slot(s, c, cfg: dict, now: datetime) -> dict:
     """The day an approved film goes up: the next film day of its format still free (at least an hour away)."""
     f = c.kw["film"]
     taken = {x.kw["film"].get("target") for x in films(s) if x.id != c.id and x.publish_at}
+    n = max(1, per_day_now(cfg)[0])
     for t in targets(cfg, f["format"], now, NOW_AHEAD, ahead=timedelta(hours=1)):
         if _iso(t) not in taken:
-            return place(s, c.destination_id, t)
-    return place(s, c.destination_id, (now + timedelta(hours=3)).replace(minute=0, second=0, microsecond=0))
+            return place(s, c.destination_id, t, f["format"], n)
+    return place(s, c.destination_id, (now + timedelta(hours=3)).replace(minute=0, second=0, microsecond=0), f["format"], n)
 
 
 def approve(cid: int) -> dict:
@@ -1262,7 +1360,9 @@ def deliver(cid: int, file, meta_raw: str, thumbs: list | None = None) -> dict:
                  source=script.get("source"), size=meta.get("size"), watch=watch,
                  footage_s=meta.get("footage_s") if isinstance(meta.get("footage_s"), dict) else None,
                  times=meta.get("times") if isinstance(meta.get("times"), dict) else None, shots=meta.get("shots"),
-                 dish=_dish_view(meta.get("dish")), thumb_n=n_thumbs, thumb_pick=0, thumb_words=thumb_words_default(script, lang), kw_done=False,
+                 dish=_dish_view(meta.get("dish")), thumb_n=n_thumbs, thumb_pick=0,
+                 thumb_words=thumb_words_default(script, lang), kw_done=False,
+                 voice_used=str(meta.get("voice") or f.get("voice") or "")[:80],  # (the standard voice after a saved-voice timeout)
                  thumb_credits=[{k: str(x.get(k) or "")[:300] for k in ("source", "credit", "kind")}
                                 for x in (meta.get("thumbs") or [])[:3] if isinstance(x, dict)])
         c.kw = {**c.kw, "film": f}
@@ -1279,7 +1379,7 @@ def deliver(cid: int, file, meta_raw: str, thumbs: list | None = None) -> dict:
     from .jobs import executor
     from .render import run_render
 
-    if (meta.get("footage_s") or {}).get("own") if isinstance(meta.get("footage_s"), dict) else False:
+    if needs_youtube(f):
         try:  # the helper downloaded the channel's videos from YouTube for it: downloads work (ends a bot-check series)
             from . import botpause
 
@@ -1405,6 +1505,13 @@ def upload_ok(s, c) -> bool:
         return False
     if (c.kw.get("film") or {}).get("state") == "approve":  # (should never be queued; never uploaded without the OK)
         c.status, c.autoqueue = "rendered", False
+        s.commit()
+        return False
+    why = film_sources_blocked(s, c)  # re-checked right before the upload: a strike may have come after the film was made
+    if why:
+        from . import strikes
+
+        c.held_was, c.status, c.autoqueue, c.error = c.status, strikes.HELD, False, FILM_HELD.format(why=why)
         s.commit()
         return False
     return True
@@ -1540,7 +1647,7 @@ def status() -> dict:
                                  "review": f.get("state") == "review", "approve": f.get("state") == "approve",
                                  "watch": f.get("watch") or [], "footage_s": f.get("footage_s"), "times": f.get("times"),
                                  "phrases": [i.get("k") for i in (c.kw.get("items") or [])[:8] if isinstance(i, dict)],
-                                 "lead": c.kw.get("lead"), "voice": f.get("voice"), "dish": f.get("dish"),
+                                 "lead": c.kw.get("lead"), "voice": f.get("voice_used") or f.get("voice"), "dish": f.get("dish"),
                                  "next_topic": f.get("next_topic") if f.get("state") == "no_footage" else None,
                                  "thumb": thumb_view(c) if f.get("thumb_n") else None})
     return out
@@ -1768,11 +1875,14 @@ def router():
     @r.post("/api/worker/film-story/{cid}")
     async def worker_film_story(cid: int, request: Request):
         _helper(request)
+        upload_gate(request, cid, STORY_MAX)  # size and free disk BEFORE anything is read
         form = await request.form()
         files = {}
         for key, v in form.multi_items():
-            if key == "pics" and hasattr(v, "read"):
-                files[str(v.filename or "")] = await v.read()
+            if key == "pics" and hasattr(v, "read") and len(files) < 40:
+                data = await v.read(PIC_MAX + 1)
+                if len(data) <= PIC_MAX:
+                    files[str(v.filename or "")] = data
         try:
             return deliver_story(cid, str(form.get("meta") or "{}"), files)
         except Refused as e:
@@ -1830,11 +1940,17 @@ def router():
     @r.post("/api/worker/film/{cid}")
     async def worker_film(cid: int, request: Request):
         _helper(request)
+        upload_gate(request, cid, FILM_MAX)  # size and free disk BEFORE anything is read
         form = await request.form()
         up = form.get("file")
         if up is None or not hasattr(up, "read"):
             raise HTTPException(422, "no film file")
-        thumbs = [await v.read() for key, v in form.multi_items() if key == "thumbs" and hasattr(v, "read")]
+        thumbs = []
+        for key, v in form.multi_items():
+            if key == "thumbs" and hasattr(v, "read") and len(thumbs) < 3:
+                data = await v.read(PIC_MAX + 1)
+                if len(data) <= PIC_MAX:
+                    thumbs.append(data)
         try:
             return deliver(cid, up.file, str(form.get("meta") or "{}"), thumbs)
         except Refused as e:

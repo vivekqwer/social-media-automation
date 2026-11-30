@@ -512,7 +512,7 @@ def _posts(s) -> tuple[int, str | None, int]:
     return max(1, n), times, tz
 
 
-def place(s, dest_id: int, target: datetime, skip_id: int | None = None) -> dict:
+def place(s, dest_id: int, target: datetime, skip_id: int | None = None, long: bool = True) -> dict:
     """Where the compilation goes: {"slot", "moved", "late_days"} or {"skipped": why}. Changes (a Short moved to the
     end of its line) are flushed in `s`; the caller commits them together with the compilation, or rolls back.
 
@@ -537,7 +537,7 @@ def place(s, dest_id: int, target: datetime, skip_id: int | None = None) -> dict
             if any(abs((x.publish_at - slot).total_seconds()) < 60 for x in rows):
                 why = "another video already goes public at that minute"
                 continue
-            if any(is_long(x) or _long_film(x) for x in rows):
+            if long and any(is_long(x) or _long_film(x) for x in rows):  # (a story SHORT may share the long video's day)
                 why = "that day already has a long video"
                 continue
             mine = [x for x in rows if x.destination_id == dest_id]

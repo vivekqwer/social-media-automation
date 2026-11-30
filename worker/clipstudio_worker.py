@@ -9,6 +9,7 @@ The first start registers this PC. With the account's helper key (worker/enroll_
 install command or the helper ZIP, or handed over by the server to an approved helper) it joins by itself, nothing to
 approve; without it, approve it in the dashboard under My channels -> Helper PC with its pairing code.
 """
+import contextlib
 import errno
 import hashlib
 import os
@@ -19,6 +20,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import random
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -372,23 +375,43 @@ def yt_fine():
     _YT_HOLD.update(until=0.0, n=0)
 
 
+_YT_LOCK = threading.Lock()  # ONE request to YouTube at a time on this PC: clip downloads, analysis AND the film maker
+_YT_LAST = [0.0]  # when the last one ended
+
+
+@contextlib.contextmanager
+def yt_slot():
+    """Take this PC's single YouTube turn: wait for the one before to end, then a random DOWNLOAD_GAP (5-20 s) after it.
+    The film maker (its own thread) uses the same turn for every download it makes (worker/film_maker.py YT_GATE)."""
+    with _YT_LOCK:
+        if _YT_LAST[0]:
+            wait = _YT_LAST[0] + random.uniform(*DOWNLOAD_GAP) - time.time()
+            if wait > 0:
+                time.sleep(wait)
+        try:
+            yield
+        finally:
+            _YT_LAST[0] = time.time()
+
+
 def analyze(job: dict, headers: dict):
     pid, vid = job["project_id"], job["video_id"]
     if yt_held():  # not asked: the server keeps the video waiting
         return _tell_failed(pid, "analyze", BOT_HELD, headers)
     log(f"video {vid}: reading replays, comments and captions")
     try:
-        heat = fetch_heatmap(vid)
-        try:
-            comments = _comments_ytdlp(vid, 300)
-        except Exception:  # noqa: BLE001
-            comments = []
-        track = None
-        if job.get("captions"):
+        with yt_slot():  # (the PC's one YouTube turn)
+            heat = fetch_heatmap(vid)
             try:
-                track = fetch_track(vid)
-            except Exception:  # noqa: BLE001  (video has no captions)
-                track = None
+                comments = _comments_ytdlp(vid, 300)
+            except Exception:  # noqa: BLE001
+                comments = []
+            track = None
+            if job.get("captions"):
+                try:
+                    track = fetch_track(vid)
+                except Exception:  # noqa: BLE001  (video has no captions)
+                    track = None
         r = _post(f"{SERVER}/api/worker/analysis/{pid}", headers, timeout=120,
                   json={"heatmap": heat, "comments": comments[:3000], "caption_track": track})
         log(f"video {vid}: {len(heat)} replay points, {len(comments)} comments, captions {'yes' if track else 'no'} -> {r.status_code}")
@@ -788,7 +811,7 @@ def start_film(job: dict, headers: dict):
             from app.config import ffmpeg_bin
 
             # the film's YouTube downloads obey the same bot-check wait as the clips' (one flagged address holds all)
-            film_maker.YT_GATE.update(held=yt_held, blocked=yt_blocked, fine=yt_fine)
+            film_maker.YT_GATE.update(held=yt_held, blocked=yt_blocked, fine=yt_fine, slot=yt_slot)
             film_maker.run(job, SERVER, headers, ffmpeg_bin(), (LLM_URL, LLM_MODEL, llm_ready()),
                            pathlib.Path(os.environ["DATA_DIR"]), log, _post,
                            lambda cid, kind, err, h: httpx.post(f"{SERVER}/api/worker/film-fail/{cid}", headers=h,
@@ -842,7 +865,11 @@ def handle(job: dict, headers: dict):
         try:
             if job["type"] == "source":
                 log(f"clip {cid}: downloading {job['video_id']} {job['start']:.0f}-{job['end']:.0f}s")
-                path = download_section(job["video_id"], job["start"], job["end"], pathlib.Path(d))
+                with yt_slot():  # one YouTube request at a time on this PC (films included), 5-20 s apart
+                    held_now = yt_held()  # (a film's download may have met the bot check while this one waited)
+                    path = None if held_now else download_section(job["video_id"], job["start"], job["end"], pathlib.Path(d))
+                if held_now:
+                    return _tell_failed(cid, "source", BOT_HELD, headers)
                 yt_fine()
                 if job.get("transcribe"):  # the video has no subtitles: write captions here (offline Whisper)
                     with _HEAVY:  # one at a time: it uses the whole processor

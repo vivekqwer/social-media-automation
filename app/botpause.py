@@ -170,8 +170,8 @@ def line(now: datetime | None = None) -> dict | None:
 def requeue_due(now: datetime | None = None, limit: int = REQUEUE_BATCH) -> dict:
     """Timed job (every 10 minutes, per account): clips that FAILED with the bot check as the reason go back to be
     fetched — once each (Clip.kw["bot_requeued"]), never one that is on YouTube, the oldest first, and only as many as
-    keep at most `limit` clips waiting for their download; never while a pause is running. A clip whose publish time
-    has passed (or comes within a day) gets the channel's next free daily slot, like any clip made again late."""
+    keep at most `limit` clips waiting for their download; never while a pause is running. Every clip put back gets the
+    channel's next free daily slot (watchdog.daily_slot under SLOT_LOCK): its old time may have been taken meanwhile."""
     from sqlalchemy import update
 
     now = now or utcnow()
@@ -194,17 +194,19 @@ def requeue_due(now: datetime | None = None, limit: int = REQUEUE_BATCH) -> dict
             mark = dict(c.kw or {})
             mark["bot_requeued"] = now.isoformat() + "Z"
             vals = dict(status="fetching", error=None, fetch_tries=0, job_lease=None, fetch_since=now, kw=mark)
-            if c.publish_at is not None and c.publish_at < now + timedelta(days=1):
-                try:
-                    from .autopilot import SLOT_LOCK
-                    from .watchdog import daily_slot
+            # ALWAYS a fresh slot: a failed clip does not hold its time ("failed" is not in autopilot.HOLDS_SLOT), so newer
+            # clips may have taken it — keeping it double-booked minutes and over-filled days
+            from .autopilot import SLOT_LOCK
+            from .watchdog import daily_slot
 
-                    with SLOT_LOCK:
-                        vals["publish_at"] = daily_slot(s, c)
-                except Exception:  # noqa: BLE001  (the slot is an extra: the clip still comes back)
+            with SLOT_LOCK:
+                try:
+                    vals["publish_at"] = daily_slot(s, c)
+                except Exception:  # noqa: BLE001  (no slot could be found: it comes back without a time, never on a taken one)
                     log.exception("bot pause: a new slot for clip %s", c.id)
-            r = s.execute(update(Clip).where(Clip.id == c.id, Clip.status == "failed", Clip.youtube_id.is_(None)).values(**vals))
-            s.commit()
+                    vals["publish_at"] = None
+                r = s.execute(update(Clip).where(Clip.id == c.id, Clip.status == "failed", Clip.youtube_id.is_(None)).values(**vals))
+                s.commit()
             out["requeued"] += r.rowcount
         out["left"] = len(rows) - out["requeued"]
     if out["requeued"]:
