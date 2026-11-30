@@ -1015,7 +1015,8 @@ def assign_footage(timing: dict, sources: list[dict], min_seg: float = 1.2, max_
         spans = split
     looked = any("look" in x for x in sources)
     vids = sorted([x for x in sources if x.get("kind") == "video" and (x.get("dur") or 0) >= min_seg],
-                  key=lambda x: (not x.get("dish_match"), -float(x.get("score") or 0), -float(x.get("dur") or 0)))
+                  key=lambda x: (not x.get("dish_match"),  # the surest dish first: look score x stretch length (10 s = sure)
+                                 -float(x.get("score") or 0) * min(1.0, float(x.get("run_s") or 10.0) / 10.0), -float(x.get("dur") or 0)))
     if looked:
         pools = {"dish": [x for x in vids if x.get("look") == "dish"], "other": [x for x in vids if x.get("look") != "dish"]}
     else:

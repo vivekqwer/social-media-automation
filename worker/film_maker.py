@@ -882,14 +882,14 @@ def download_scan(video_id: str, out_dir: pathlib.Path) -> pathlib.Path:
     return pathlib.Path(info["requested_downloads"][0]["filepath"])
 
 
-def scan_runs(path: pathlib.Path, ffmpeg: str, prof: dict | None, step: float = SCAN_STEP) -> list[dict]:
+def scan_runs(path: pathlib.Path, ffmpeg: str, prof: dict | None, step: float = SCAN_STEP, min_run: int = 3) -> list[dict]:
     """The stretches of a video that show the finished dish (dish_look.runs: best first)."""
     import dish_look as dl
 
     if not prof:
         return []
     fr = _rgb_frames(path, ffmpeg, step, picture_box(path, ffmpeg, _duration(path, ffmpeg)))
-    return dl.runs([dl.score(f, prof) for f in fr], step)
+    return dl.runs([dl.score(f, prof) for f in fr], step, min_run)
 
 
 def est_seconds(script: dict) -> float:
@@ -941,7 +941,7 @@ def scout_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log,
             log(f"film: dish footage {ref['video_id']} {a:.0f}-{b:.0f} s not downloaded ({str(e)[:100]})")
             continue
         if d >= 2.0:
-            sources.append({"id": f"dish{i}", "kind": "video", "look": "dish", "score": r["score"], "path": str(p),
+            sources.append({"id": f"dish{i}", "kind": "video", "look": "dish", "score": r["score"], "run_s": r["end"] - r["start"], "path": str(p),
                             "dur": max(0.0, d - 0.6), "skip": 0.3, "box": picture_box(p, ffmpeg, d), "dish_match": True,
                             "own_clip": True, "credit": ref.get("credit", ""), "license": ref.get("license", ""),
                             "source": ref.get("source", ""), "what": ref.get("what", ""), "at": [round(a, 1), round(b, 1)]})
@@ -952,13 +952,13 @@ def scout_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log,
         if not (prof and src.get("dish_match")):
             continue  # another dish's video: golden pakoras must never pass for samosas
         try:
-            rr = scan_runs(pathlib.Path(src["path"]), ffmpeg, prof, step=1.0)
+            rr = scan_runs(pathlib.Path(src["path"]), ffmpeg, prof, step=1.0, min_run=5)  # 5 s in a row, like the scans' 6 s
         except Exception:  # noqa: BLE001
             rr = []
         for k, r in enumerate(rr[:3]):
             dur = r["end"] - r["start"] - 0.5
             if dur >= 2.0:
-                sources.append({**src, "id": f"{src['id']}d{k}", "look": "dish", "score": r["score"], "dur": round(dur, 2),
+                sources.append({**src, "id": f"{src['id']}d{k}", "look": "dish", "score": r["score"], "run_s": r["end"] - r["start"], "dur": round(dur, 2),
                                 "skip": float(src.get("skip") or 0) + r["start"] + 0.25})
                 dish_s += dur
     sources += other
@@ -1033,6 +1033,11 @@ def build_base(shots: list[dict], sources: dict, size: str, proj: pathlib.Path, 
     return base
 
 
+def dish_weight(src: dict) -> float:
+    """How sure the dish is in this source: its look score x how long the stretch ran (10 s and more = sure)."""
+    return float(src.get("score") or 0.5) * min(1.0, float(src.get("run_s") or 10.0) / 10.0)
+
+
 def thumb_candidates(shots: list[dict], sources: dict, proj: pathlib.Path, ffmpeg: str, n: int = 3,
                      dish_photos: list | None = None) -> list[dict]:
     """Up to three sharp, colourful frames that SHOW THE FINISHED DISH (shots marked look "dish": full resolution, from
@@ -1062,6 +1067,8 @@ def thumb_candidates(shots: list[dict], sources: dict, proj: pathlib.Path, ffmpe
         g = np.asarray(im.convert("L").resize((320, int(320 * im.height / max(1, im.width)))), np.float32)
         sharp = float(np.asarray(Image.fromarray(g.astype(np.uint8)).filter(ImageFilter.FIND_EDGES), np.float32).var())
         score = sharp * (1.0 + _colourful(p) / 60.0) * (1.4 if src["kind"] == "video" else 1.0) * (1.2 if src.get("dish_match") else 1.0)
+        if src.get("look") == "dish":  # a long stretch of the dish is surer than a short look-alike (golden sweet potatoes)
+            score *= dish_weight(src) ** 2
         scored.append((score, src["id"], p, src))
     for k, ph in enumerate(dish_photos or []):  # the dish's photos only fill up (a real frame first)
         if ph["id"] in {x[1] for x in scored}:
