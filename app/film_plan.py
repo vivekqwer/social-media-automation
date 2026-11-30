@@ -961,6 +961,24 @@ def footage_plan(script: dict, timing: dict, fmt: str, has_map: bool = False) ->
             "final_hold": [round(segs[n]["end"], 3), total]}
 
 
+# ---------------------------------------------------------------- the channel's blocked words (helper side, pure)
+def blocked_in(text: str, words: str) -> str:
+    """The blocked phrase (comma-separated, as the Super Admin typed them: niche_guard) found in a Commons file title,
+    '' = none. Whole words in order, lower case, only a plural s on the last word let through (niche_guard.blocked_hit's
+    rule, without the database: the helper has none)."""
+    toks = re.findall(r"[^\W_]+", str(text or "").lower())
+    for part in re.split(r"[,;\n]+", str(words or "")):
+        ph = re.findall(r"[^\W_]+", part.lower())
+        if not ph:
+            continue
+        n = len(ph)
+        for i in range(len(toks) - n + 1):
+            last = toks[i + n - 1]
+            if toks[i:i + n - 1] == ph[:-1] and (last == ph[-1] or (ph[-1].isascii() and last == ph[-1] + "s")):
+                return " ".join(part.split())
+    return ""
+
+
 # ---------------------------------------------------------------- the dish on screen
 DISH_FLOOR = 0.4  # at least 40% of a film's running time shows the finished dish (real footage; the hook photo counts)
 HOOK_PHOTO_S = 2.6  # the longest first shot: what a dish photo with a push-in can give when no dish footage exists

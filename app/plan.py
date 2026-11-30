@@ -406,13 +406,34 @@ def posts_per_day(s, dest_id: int) -> int | None:
     return max(counts) if counts else None
 
 
+FILM_MODE = "film"  # app/films.py: a story film's project; it takes one Short's place on its day
+
+
+def films_per_day(s, dest_id: int) -> int:
+    """Story Shorts a day this channel gets from app/films.py (0-2): each takes one Short's place, so the line of clips
+    needs that many fewer a day. 0 when films are off, switched off for the account, or made for another channel."""
+    try:
+        from . import films
+
+        if not films.allowed():
+            return 0
+        cfg = films.settings()
+        if not cfg.get("on") or films.dest_for(s, cfg) != dest_id:
+            return 0
+        return int(films.per_day_now(cfg)[0] or 0)
+    except Exception:  # noqa: BLE001  (a forecast never fails for this)
+        return 0
+
+
 def supply_days(s, dest_id: int, now: datetime, tz: int, days: int = 14) -> list:
     """Clips of this channel that went into the line, per local day, for the last `days` FULL days (oldest first).
-    Counted by the day the clip was made (Clip.created_at): a parked clip brought back later counts on its first day."""
+    Counted by the day the clip was made (Clip.created_at): a parked clip brought back later counts on its first day.
+    Story films are not clips of the line (films_per_day counts their places)."""
     today = _lday(now, tz)
     start = datetime.combine(today - timedelta(days=days), datetime.min.time()) + timedelta(minutes=tz)
-    rows = s.query(Clip.created_at, Clip.status).filter(
-        Clip.destination_id == dest_id, Clip.created_at >= start, Clip.removed_at.is_(None)).all()
+    rows = s.query(Clip.created_at, Clip.status).join(Project, Project.id == Clip.project_id).filter(
+        Clip.destination_id == dest_id, Clip.created_at >= start, Clip.removed_at.is_(None),
+        (Project.mode.is_(None)) | (Project.mode != FILM_MODE)).all()
     per = Counter()
     for at, status in rows:
         if status in LINE or status in MAKING:  # (being made right now: it goes into the line or to review next)
@@ -481,9 +502,13 @@ def status(now: datetime | None = None) -> dict:
     chans = []
     with SessionLocal() as s:
         for d in s.query(Destination).order_by(Destination.id):
-            per_day = posts_per_day(s, d.id)
-            ahead = s.query(Clip).filter(Clip.destination_id == d.id, Clip.status.in_(autopilot.HOLDS_SLOT), Clip.publish_at.isnot(None),
-                                         Clip.publish_at > now, Clip.removed_at.is_(None), Clip.kept_private.isnot(True)).count()
+            posts = posts_per_day(s, d.id)
+            fpd = films_per_day(s, d.id) if posts else 0
+            per_day = max(0, posts - fpd) if posts else posts  # the clips' share of the posts: each story film takes one place
+            ahead = s.query(Clip).join(Project, Project.id == Clip.project_id).filter(
+                Clip.destination_id == d.id, Clip.status.in_(autopilot.HOLDS_SLOT), Clip.publish_at.isnot(None),
+                Clip.publish_at > now, Clip.removed_at.is_(None), Clip.kept_private.isnot(True),
+                (Project.mode.is_(None)) | (Project.mode != FILM_MODE)).count()
             queued = s.query(Clip).filter(Clip.destination_id == d.id, Clip.status == "queued", Clip.youtube_id.is_(None)).count()
             backlog = s.query(Clip).filter(Clip.destination_id == d.id, Clip.status.in_(["queued", "fetching", "rendering"])).count()
             last = s.query(Clip.publish_at).filter(Clip.destination_id == d.id, Clip.status.in_(autopilot.HOLDS_SLOT),
@@ -502,7 +527,7 @@ def status(now: datetime | None = None) -> dict:
                                                  (Channel.kind.is_(None)) | (Channel.kind != "viral")).count()
             short3 = bool(per_day) and age >= SHORT_DAYS and all(x < per_day for x in daily[-SHORT_DAYS:])
             chans.append({
-                "dest_id": d.id, "channel": d.name, "posts_per_day": per_day,
+                "dest_id": d.id, "channel": d.name, "posts_per_day": posts, "films_per_day": fpd, "clips_per_day": per_day,
                 "needed": clips_needed(per_day, ahead, today, cfg["horizon"]) if per_day else None,
                 "ahead": ahead, "queued": queued, "backlog": backlog, "capped": capped,
                 "last_day": _lday(last[0], tz).isoformat() if last else None,
@@ -769,10 +794,10 @@ def floor_due(now: datetime | None = None) -> dict:
         return {"level": fl["level"], "changed": False}
     daily, need = [0] * 14, 0
     for c in status(now)["channels"]:
-        if c["capped"] or c["paused"] or not c["posts_per_day"]:
+        if c["capped"] or c["paused"] or not c["clips_per_day"]:
             continue
         daily = [a + b for a, b in zip(daily, c["daily"])]
-        need += int(c["posts_per_day"])
+        need += int(c["clips_per_day"])  # (story films take their places: not clips the floor must bring)
     st = _state()
     refused = [int((st["turned"].get((now.date() - timedelta(days=i)).isoformat()) or {}).get("not_popular") or 0)
                for i in range(14, 0, -1)]

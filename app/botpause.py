@@ -9,8 +9,10 @@ Now, per account (setting KEY in the account's own copy):
   words for it, MARK) does not count against the clip — the try is given back, the clip keeps waiting — and starts a
   PAUSE: no job that asks YouTube for anything is handed to helpers until it ends (main._collect_jobs: the "source"
   download of a waiting clip — that is also how a re-make gets its source —, the long video's segments, and "analyze",
-  which reads replays / comments / captions from the same address). Reels, voice-overs, scripts, films (no YouTube
-  download) and saving videos on the PC go on;
+  which reads replays / comments / captions from the same address), and story films that use the channel's own videos
+  (the film maker downloads them from YouTube: films.helper_jobs holds them, films.failed gives the try back and calls
+  hit(), worker/film_maker._yt obeys the helper's own wait). Reels, voice-overs, scripts, films from free Commons
+  pictures only and saving videos on the PC go on;
 * the first pause is 2 hours; every bot check that follows a pause doubles it, up to 12 hours; ONE successful download
   ends the series. After a pause the downloads start gently: one at a time (the next only when the one before is in,
   or 15 minutes later) until that first success;

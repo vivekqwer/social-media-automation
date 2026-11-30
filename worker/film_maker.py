@@ -195,10 +195,19 @@ def search_commons(query: str, limit: int = 14) -> list[dict]:
         w, h = d.get("w") or 0, d.get("h") or 0
         if w < 700 or h < 500 or not 0.5 <= w / max(1, h) <= 2.3:
             continue
-        if BAD_TITLE.search(d.get("title") or ""):
+        if BAD_TITLE.search(d.get("title") or "") or _blocked(d.get("title") or ""):
             continue
         out.append(d)
     return out
+
+
+BLOCKED = {"words": ""}  # the channel's blocked words for this film (job["blocked"]): Commons files named with one are never used
+
+
+def _blocked(title: str) -> bool:
+    from app import film_plan as fp
+
+    return bool(BLOCKED["words"]) and bool(fp.blocked_in(title, BLOCKED["words"]))
 
 
 def free_licence(lic: str) -> bool:
@@ -694,7 +703,7 @@ def search_commons_videos(query: str, limit: int = 10, must: list[str] | None = 
         md = vi.get("extmetadata", {})
         g = lambda k: fc.text(md.get(k, {}).get("value", ""))  # noqa: E731
         lic = g("LicenseShortName") or g("UsageTerms")
-        if not free_licence(lic) or BAD_TITLE.search(p.get("title") or ""):
+        if not free_licence(lic) or BAD_TITLE.search(p.get("title") or "") or _blocked(p.get("title") or ""):
             continue
         if must and not any(m.lower() in (p.get("title") or "").lower() for m in must):
             continue  # (e.g. "Caravaggio's cliffhangers" matched "samosa" somewhere in its description)
@@ -758,13 +767,15 @@ def gather_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log
         try:
             from app.ingest import download_section
 
-            p = download_section(ref["video_id"], float(ref["start"]), float(ref["end"]), fdir / f"own{i}")
+            p = _yt(download_section, ref["video_id"], float(ref["start"]), float(ref["end"]), fdir / f"own{i}")
             d = _duration(p, ffmpeg)
             if d >= 2.0:
                 out.append({"id": f"own{i}", "kind": "video", "path": str(p), "dur": max(0.0, d - 0.6), "skip": 0.5,
                             "box": picture_box(p, ffmpeg, d),
                             "dish_match": bool(ref.get("dish_match")), "own_clip": True, "credit": ref.get("credit", ""),
                             "license": ref.get("license", ""), "source": ref.get("source", ""), "what": ref.get("what", "")})
+        except YTBlocked:
+            raise
         except Exception as e:  # noqa: BLE001
             log(f"film: own footage {ref.get('video_id')} not downloaded ({str(e)[:100]})")
     dish = fp.dish_of(script.get("topic") or job.get("topic", "")) or job.get("dish") or ""
@@ -798,6 +809,35 @@ def gather_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log
                         "dish_match": bool(dish) and dish.split()[0] in (v["title"] or "").lower(), "credit": v["credit"],
                         "license": v["license"], "license_url": v.get("license_url", ""), "source": v["source"], "what": v["what"]})
             got += 1
+    return out
+
+
+# ---------------------------------------------------------------- YouTube's bot check (the helper's own wait)
+class YTBlocked(RuntimeError):
+    """YouTube answered with its bot check (or this PC is waiting after one): the film stops asking YouTube at once and
+    tells the server, which gives the try back and pauses every download of the account (app/botpause.py)."""
+
+
+# clipstudio_worker.start_film puts its own yt_held / yt_blocked / yt_fine here: ONE wait for clips and films alike
+YT_GATE = {"held": lambda: False, "blocked": lambda: None, "fine": lambda: None}
+BOT_TEXT = "YouTube is asking this PC to prove it is not a robot (bot check). Not asked again for now."
+
+
+def _yt(fn, *a, **k):
+    """Every download of this file that asks YouTube goes through here (never while the helper waits after a bot check;
+    a bot-check answer starts that wait for all of the helper's jobs and stops the film)."""
+    if YT_GATE["held"]():
+        raise YTBlocked(BOT_TEXT)
+    try:
+        out = fn(*a, **k)
+    except Exception as e:  # noqa: BLE001
+        from app.ingest import is_bot_block
+
+        if is_bot_block(e):
+            YT_GATE["blocked"]()
+            raise YTBlocked(BOT_TEXT) from e
+        raise
+    YT_GATE["fine"]()
     return out
 
 
@@ -912,12 +952,14 @@ def scout_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log,
     refs, prof = dish_refs(dish, proj, log)
     fdir = proj / "footage"
     found = []
-    for ref in [x for x in job.get("footage") or [] if x.get("scan")][:2]:
+    for ref in ([x for x in job.get("footage") or [] if x.get("scan")][:2] if prof else []):  # nothing to judge by: no scan
         prog(f"looking through {str(ref.get('what') or ref['video_id'])[:40]} for the dish")
         try:
-            rr = scan_runs(download_scan(ref["video_id"], fdir / "scan"), ffmpeg, prof)
+            rr = scan_runs(_yt(download_scan, ref["video_id"], fdir / "scan"), ffmpeg, prof)
             found += [{**r, "ref": ref} for r in rr]
             log(f"film: {ref['video_id']}: {len(rr)} stretches show the dish ({sum(r['end'] - r['start'] for r in rr):.0f} s)")
+        except YTBlocked:
+            raise
         except Exception as e:  # noqa: BLE001
             log(f"film: {ref.get('video_id')} not looked through ({str(e)[:100]})")
     found.sort(key=lambda r: -((r["end"] - r["start"]) * r["score"]))
@@ -935,8 +977,10 @@ def scout_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log,
         prog(f"downloading the dish footage {i + 1} of {len(chosen)}")
         ref = r["ref"]
         try:
-            p = download_section(ref["video_id"], a, b, fdir / f"dish{i}")
+            p = _yt(download_section, ref["video_id"], a, b, fdir / f"dish{i}")
             d = _duration(p, ffmpeg)
+        except YTBlocked:
+            raise
         except Exception as e:  # noqa: BLE001
             log(f"film: dish footage {ref['video_id']} {a:.0f}-{b:.0f} s not downloaded ({str(e)[:100]})")
             continue
@@ -1285,6 +1329,8 @@ def write_story(job: dict, work: pathlib.Path, llm: tuple, log, prog=None, ffmpe
         try:
             sc = scout_footage(script, job, work / "scout", ffmpeg, log, prog, est_seconds(script))
             dish_look = {**sc["check"], "dish_s": sc["dish_s"]}
+        except YTBlocked:
+            raise  # the story waits with every other download (the server gives the try back)
         except Exception as e:  # noqa: BLE001
             log(f"film: the footage was not looked through ({str(e)[:100]})")
         finally:
@@ -1307,6 +1353,7 @@ def run(job: dict, server: str, headers: dict, ffmpeg: str, llm: tuple, data_dir
 
     cid = job["clip_id"]
     work = data_dir / "films" / f"c{cid}-{int(time.time())}"
+    BLOCKED["words"] = str(job.get("blocked") or "")[:2000]
 
     def prog(stage, pct=None):
         try:

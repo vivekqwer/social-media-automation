@@ -787,6 +787,8 @@ def start_film(job: dict, headers: dict):
             import film_maker
             from app.config import ffmpeg_bin
 
+            # the film's YouTube downloads obey the same bot-check wait as the clips' (one flagged address holds all)
+            film_maker.YT_GATE.update(held=yt_held, blocked=yt_blocked, fine=yt_fine)
             film_maker.run(job, SERVER, headers, ffmpeg_bin(), (LLM_URL, LLM_MODEL, llm_ready()),
                            pathlib.Path(os.environ["DATA_DIR"]), log, _post,
                            lambda cid, kind, err, h: httpx.post(f"{SERVER}/api/worker/film-fail/{cid}", headers=h,

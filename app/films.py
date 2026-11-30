@@ -332,25 +332,70 @@ def _take_from_queue(topic: str):
         set_setting(QUEUE_KEY, json.dumps(q, ensure_ascii=False))
 
 
-def pick_topic(now: datetime, avoid: set | None = None) -> dict | None:
+def _blocked_prof(dest_id: int | None) -> dict | None:
+    """The channel's blocked words (growth2: niche_guard, switch niche.guard) in the form niche_guard.blocked_hit reads."""
+    if dest_id is None:
+        return None
+    try:
+        from . import niche_guard
+
+        if not niche_guard.enabled():
+            return None
+        b = niche_guard._blocked_stems(niche_guard.get_blocked(dest_id))
+        return {"blocked": b} if b else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def blocked_word(dest_id: int | None, title: str, tags=None, prof: dict | None = None) -> str:
+    """The blocked word / phrase of this channel in a film topic (its words and its dish), or a footage source's title
+    and tags; '' = none. The same whole-word rule as the clips (niche_guard.blocked_hit)."""
+    prof = prof if prof is not None else _blocked_prof(dest_id)
+    if not prof:
+        return ""
+    from .niche_guard import blocked_hit
+
+    return blocked_hit(prof, title, list(tags or []))
+
+
+def blocked_words_text(dest_id: int | None) -> str:
+    """The blocked phrases as typed (for the helper: Commons photos and videos named with one are never used)."""
+    try:
+        from . import niche_guard
+
+        return niche_guard.get_blocked(dest_id) if dest_id is not None and niche_guard.enabled() else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def pick_topic(now: datetime, avoid: set | None = None, dest_id: int | None = None) -> dict | None:
     """{"topic", "dish", "why"}: the owner's queue first (in order), then a trending dish, the seeded stories, other
-    dishes; an automatic topic is never one used in the last REPEAT_DAYS days (by topic and by dish)."""
+    dishes; an automatic topic is never one used in the last REPEAT_DAYS days (by topic and by dish), and never one
+    about a word the channel blocked ("Never post videos about": the topic's words or its dish)."""
+    if dest_id is None:
+        with SessionLocal() as s:
+            dest_id = dest_for(s, settings())
+    prof = _blocked_prof(dest_id)
+
+    def blocked(t, d) -> bool:
+        return bool(prof) and bool(blocked_word(dest_id, t, [d] if d else [], prof))
+
     for q in queue():
-        if fp.norm_topic(q) not in {fp.norm_topic(x) for x in (avoid or set())}:
+        if fp.norm_topic(q) not in {fp.norm_topic(x) for x in (avoid or set())} and not blocked(q, fp.dish_of(q)):
             return {"topic": q, "dish": fp.dish_of(q), "why": "your queue"}
     used = used_topics(now)
     bad_t = {fp.norm_topic(r.get("topic")) for r in used} | {fp.norm_topic(x) for x in (avoid or set())}
     bad_d = {r.get("dish") for r in used if r.get("dish")}
     for d in _trending_dishes():
         t = fp.topic_for_dish(d)
-        if d not in bad_d and fp.norm_topic(t) not in bad_t:
+        if d not in bad_d and fp.norm_topic(t) not in bad_t and not blocked(t, d):
             return {"topic": t, "dish": d, "why": "trending"}
     for sd in fp.SEEDS:
-        if sd["dish"] not in bad_d and fp.norm_topic(sd["topic"]) not in bad_t:
+        if sd["dish"] not in bad_d and fp.norm_topic(sd["topic"]) not in bad_t and not blocked(sd["topic"], sd["dish"]):
             return {"topic": sd["topic"], "dish": sd["dish"], "why": "seeded story"}
     for d in fp.DISHES:
         t = fp.topic_for_dish(d)
-        if d not in bad_d and fp.norm_topic(t) not in bad_t:
+        if d not in bad_d and fp.norm_topic(t) not in bad_t and not blocked(t, d):
             return {"topic": t, "dish": d, "why": "dish list"}
     return None
 
@@ -375,10 +420,11 @@ def _frames_for(s, dest_id: int, dish: str) -> list[dict]:
             .filter(Clip.destination_id == dest_id, Clip.status.in_(["queued", "rendered", "uploaded"]),
                     Project.mode.in_(["cc", "permission"])).order_by(Clip.id.desc()).limit(200).all())
     rows.sort(key=lambda cp: 0 if dish and dish in (cp[1].title or "").lower() else 1)
+    prof = _blocked_prof(dest_id)
     for c, p in rows:
         if len(out) >= 4:
             break
-        if not _licensed(p):
+        if not _licensed(p) or blocked_word(dest_id, p.title or "", p.tags or [], prof):
             continue
         src = next((x for x in (Path(DATA_DIR) / "clips" / str(c.id) / "body.mp4", Path(c.output_path or "")) if str(x) and x.exists()), None)
         if src is None:
@@ -408,7 +454,9 @@ def _footage_for(s, dest_id: int, dish: str, limit: int = 6) -> list[dict]:
         return bool(words) and all(w in text for w in words)
 
     rows.sort(key=lambda cp: 0 if match(cp[1]) else 1)
-    per_video: dict = {}
+    prof = _blocked_prof(dest_id)
+    rows = [cp for cp in rows if not blocked_word(dest_id, cp[1].title or "", cp[1].tags or [], prof)]  # a blocked word
+    per_video: dict = {}  # in a source video's title or tags keeps it out of the films too (niche_guard.blocked_hit)
     matched = sum(1 for _c, p in rows if match(p))
     scans: dict = {}  # the whole of each licensed video about the dish (CC BY / permission cover all of it): the helper
     for c, p in rows:  # looks through it for the stretches that show the finished dish (worker/dish_look.py)
@@ -451,8 +499,11 @@ def plan(fmt: str, target: datetime | None, by: str = "timed", cfg: dict | None 
         if typed:
             tt = re.sub(r"\s+", " ", topic_text).strip()[:120]
             topic = {"topic": tt[:1].upper() + tt[1:], "dish": fp.dish_of(tt), "why": "typed by you"}
+            hit = blocked_word(did, topic["topic"], [topic["dish"]] if topic["dish"] else [])
+            if hit:
+                return {"skipped": f"This channel never posts about “{hit}” (its blocked words): no film about it."}
         else:
-            topic = pick_topic(now)
+            topic = pick_topic(now, dest_id=did)
         if topic is None:
             return {"skipped": f"every topic was used in the last {REPEAT_DAYS} days"}
         placed = {"slot": None, "moved": None}
@@ -504,20 +555,57 @@ def plan(fmt: str, target: datetime | None, by: str = "timed", cfg: dict | None 
 
 
 def give_back(s, c) -> None:
-    """A film lost its day (not made in time, failed, cancelled, discarded): the Short that moved to make room for it
-    goes back to its own time, when it is still waiting exactly where the film put it."""
+    """A film lost its day (not made in time, failed, cancelled, discarded): its day goes back to the Shorts. The film
+    had moved one Short from that day (`from`) to the end of its line (`to`). Normally that Short is still at `to` and
+    goes back. The same-video spreading (tuneups.spread_sources / respace_waiting) may have exchanged its time with
+    another waiting clip meanwhile: then the clip that holds the end-of-line slot `to` now takes the day back (the line
+    loses its extra end slot, no gap appears anywhere). Never a clip on YouTube, a film / long video / PC-folder clip,
+    and never into a clash: not when another clip of the same source video has that local day (then nothing moves)."""
     mv = (c.kw.get("film") or {}).get("moved") if isinstance(c.kw, dict) else None
     if not mv or not mv.get("cid"):
         return
     m = s.get(Clip, int(mv["cid"]))
     was, now_at = _dt(mv.get("from")), _dt(mv.get("to"))
+    if was is None or now_at is None or was < utcnow() + timedelta(minutes=30):
+        return
     from .longvideo import MOVABLE
 
-    if (m is None or m.youtube_id or m.status not in MOVABLE or was is None or m.publish_at is None or now_at is None
-            or abs((m.publish_at - now_at).total_seconds()) > 60 or was < utcnow() + timedelta(minutes=30)):
+    def movable(x) -> bool:
+        return (x is not None and x.youtube_id is None and x.status in MOVABLE and x.publish_at is not None
+                and x.pc_item_id is None and not (x.kw or {}).get("basis"))
+
+    def at_to(x) -> bool:
+        return abs((x.publish_at - now_at).total_seconds()) <= 60
+
+    pick = m if movable(m) and at_to(m) else None
+    if pick is None and m is not None:  # spreading moved the Short: whoever holds the end slot now
+        pick = next((x for x in s.query(Clip).filter(Clip.destination_id == m.destination_id, Clip.publish_at.isnot(None),
+                                                    Clip.publish_at.between(now_at - timedelta(seconds=60),
+                                                                            now_at + timedelta(seconds=60)))
+                     if movable(x) and at_to(x)), None)
+    if pick is None or _same_source_day(s, pick, was):
         return
-    m.publish_at = was
-    c.kw = {**c.kw, "film": {**c.kw["film"], "moved": {**mv, "given_back": _iso(utcnow())}}}
+    pick.publish_at = was
+    c.kw = {**c.kw, "film": {**c.kw["film"], "moved": {**mv, "given_back": _iso(utcnow()), "given_to": pick.id}}}
+
+
+def _same_source_day(s, x, when) -> bool:
+    """Would clip x at `when` share a local day with another clip of its source video (tuneups.spread_order's rule)?"""
+    from .autopilot import HOLDS_SLOT
+    from .tuneups import IST, _posts, source_key
+
+    try:
+        tz = int(_posts().get("tz_offset") if _posts().get("tz_offset") is not None else IST)
+    except Exception:  # noqa: BLE001
+        tz = IST
+    day = (when - timedelta(minutes=tz)).date()
+    key = source_key(s.get(Project, x.project_id), x.project_id)
+    for o in s.query(Clip).filter(Clip.destination_id == x.destination_id, Clip.id != x.id, Clip.publish_at.isnot(None),
+                                  Clip.publish_at.between(when - timedelta(days=2), when + timedelta(days=2))):
+        if (o.status in HOLDS_SLOT or o.youtube_id) and (o.publish_at - timedelta(minutes=tz)).date() == day \
+                and source_key(s.get(Project, o.project_id), o.project_id) == key:
+            return True
+    return False
 
 
 def lose_day(s, c, error: str, state: str = "failed") -> None:
@@ -538,7 +626,11 @@ def films_due(now: datetime | None = None) -> dict:
         for c in films(s):
             f = c.kw["film"]
             if f.get("state") in OPEN and c.status == "draft" and c.publish_at and c.publish_at - now < GIVE_UP:
-                lose_day(s, c, "Film not made in time (is the helper PC on and ready for films?). Its day went back to the Shorts.")
+                from . import botpause
+
+                why = ("downloads were paused: YouTube's bot check on the helper PC" if botpause.waits(now) and needs_youtube(f)
+                       else "is the helper PC on and ready for films?")
+                lose_day(s, c, f"Film not made in time ({why}). Its day went back to the Shorts.")
                 out["gave_up"] += 1
         s.commit()
     if not cfg["on"]:
@@ -681,9 +773,14 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
                 return []  # one film at a time
         # a story the owner is waiting for first (it takes minutes), then by publish time
         rows.sort(key=lambda c: (0 if c.kw["film"].get("state") in STORY else 1, c.publish_at or now, c.id))
+        from . import botpause
+
+        yt_wait = botpause.allowed(now) is not None  # YouTube's bot check: a pause, or the careful one-at-a-time start after it
         for c in rows:
             f = dict(c.kw["film"])
             story = f.get("state") in STORY
+            if yt_wait and needs_youtube(f):  # the film maker downloads the channel's own videos from YouTube (the whole
+                continue  # video at 144p + the dish stretches): held like every clip download until downloads work again
             if int(f.get("tries") or 0) >= MAX_TRIES:
                 lose_day(s, c, f"The helper PC could not make this film ({MAX_TRIES} tries): " + (f.get("error") or "unknown error"))
                 continue
@@ -702,7 +799,8 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
                    "style": f.get("style", "footage"), "footage": f.get("footage") or [],
                    "structure": f.get("structure"), "last_structure": f.get("last_structure"), "frames": frames,
                    "prefer_seed": not f.get("ask"),  # unchecked films use the hand-checked story of a seeded topic
-                   "dish_ok": bool(f.get("dish_ok"))}  # the owner saw "not enough footage" in the review and made it anyway
+                   "dish_ok": bool(f.get("dish_ok")),  # the owner saw "not enough footage" in the review and made it anyway
+                   "blocked": blocked_words_text(c.destination_id)}  # Commons photos / videos named with one are never used
             d = f.get("draft") or {}
             if not story and d.get("script"):  # the owner's checked story and photo picks
                 cands = d.get("candidates") or []
@@ -714,7 +812,33 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
     return []
 
 
+def needs_youtube(f: dict) -> bool:
+    """Does making this film ask YouTube for anything? A footage film with the channel's own licensed videos does (the
+    helper downloads them: the whole video at 144p to look through, then the dish stretches and the clip windows);
+    Commons photos and videos do not."""
+    return (f.get("style") or "footage") == "footage" and any(x.get("video_id") for x in f.get("footage") or [])
+
+
 def failed(cid: int, error: str) -> dict:
+    from . import botpause
+
+    if botpause.is_bot(error):  # YouTube's bot check on the helper's address: not this film's fault
+        with SessionLocal() as s:
+            c = s.get(Clip, cid)
+            if c is None or not is_film(c):
+                return {"ok": False}
+            f = dict(c.kw["film"])
+            if f.get("state") not in ("making", "story_making"):
+                return {"ok": True, "ignored": True}
+            f.update(state="story_wanted" if f["state"] == "story_making" else "wanted", lease=None,
+                     tries=max(0, int(f.get("tries") or 0) - 1),  # the try is given back
+                     progress={"stage": "waiting: YouTube is asking the helper PC to prove it is not a robot", "pct": None,
+                               "at": _iso(utcnow())})
+            c.kw = {**c.kw, "film": f}
+            c.job_lease = None
+            s.commit()
+        botpause.hit(what=f"film {cid}")  # one flagged address holds every download: clips and films alike
+        return {"ok": True, "paused": True}
     with SessionLocal() as s:
         c = s.get(Clip, cid)
         if c is None or not is_film(c):
@@ -1154,6 +1278,13 @@ def deliver(cid: int, file, meta_raw: str, thumbs: list | None = None) -> dict:
     from .jobs import executor
     from .render import run_render
 
+    if (meta.get("footage_s") or {}).get("own") if isinstance(meta.get("footage_s"), dict) else False:
+        try:  # the helper downloaded the channel's videos from YouTube for it: downloads work (ends a bot-check series)
+            from . import botpause
+
+            botpause.success()
+        except Exception:  # noqa: BLE001
+            pass
     executor.submit(run_render, cid)  # by its usual name (the watchdog sees it); render.run_render comes to run() here
     return {"ok": True, "seconds": round(secs, 2)}
 

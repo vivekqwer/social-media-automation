@@ -763,6 +763,8 @@ def _needs(clip, cfg: dict, rcfg: dict | None = None) -> bool:
     hard cuts of a Short (no fade from / to black)."""
     if clip.youtube_id or clip.pc_item_id or clip.status not in WAITING:
         return False
+    if isinstance(clip.kw, dict) and clip.kw.get("film"):
+        return False  # a story film (app/films.py) is made by the helper's own renderer: never re-made here
     if _needs_sticker(clip, cfg, rcfg):
         return True
     from . import hookopen

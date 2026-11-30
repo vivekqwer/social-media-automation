@@ -1626,7 +1626,7 @@ async function loadPlan(force){const card=$('#pl-card');if(!card)return;if(!can(
   const R=r.reasons||{},away=o=>Object.keys(o||{}).filter(k=>o[k]>0).map(k=>`${o[k]} ${esc(R[k]||k)}`).join(', ');
   let h=chs.map(c=>{const sup=c.supply_7==null?'not known yet (fewer than 7 days of clips)':`${c.supply_7} a day this week`+(c.supply_14==null?'':`, ${c.supply_14} a day over two weeks`);
     const ta=away(c.turned_away);
-    return `<div style="margin-bottom:10px"><b>${esc(c.channel||'Channel')}</b> — ${c.posts_per_day?c.posts_per_day+' videos a day':'videos a day not set'}.
+    return `<div style="margin-bottom:10px"><b>${esc(c.channel||'Channel')}</b> — ${c.posts_per_day?c.posts_per_day+' videos a day':'videos a day not set'}${c.films_per_day?` (${c.films_per_day} of them story films, so ${c.clips_per_day} clips a day)`:''}.
       ${c.ahead} video(s) already have their day`+(c.last_day?` (the last one on ${plDay(c.last_day)}, about ${Math.round(c.runway_days||0)} days)`:'')+`.`
       +(c.needed!=null?` ${plNum(c.needed)} more are needed to ${plDay(r.horizon)}; they are made day by day.`:'')
       +`<br>New clips coming in: ${sup}.<br><b>${esc(c.forecast.text)}</b>`
