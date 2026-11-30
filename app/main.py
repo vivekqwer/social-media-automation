@@ -1950,7 +1950,10 @@ def _helper_state(s) -> dict:
 
     folder = next((w.archive_dir for w in sorted(rows, key=lambda w: w.last_seen or w.created_at or utcnow(), reverse=True)
                    if w.archive_dir), None)
-    return {"approved": len(ws), "online": len(on) + (1 if central else 0), "own": len(on), "central": central,
+    from . import botpause
+
+    return {"bot_pause": botpause.line(now),  # downloads paused after YouTube's bot check: one calm line on the home page
+            "approved": len(ws), "online": len(on) + (1 if central else 0), "own": len(on), "central": central,
             "waiting": sum(kinds.values()), "stuck": sum(n for k, n in kinds.items() if n and not able(k)),
             "able": [k for k in workers.KINDS if able(k)],
             "last_seen": max((w["last_seen"] for w in ws if w["last_seen"]), default=None),
@@ -2836,8 +2839,9 @@ class NicheGuardIn(BaseModel):
     dry: bool = False  # with purge: only list what would be deleted
     clip_ids: list[int] = Field(default_factory=list, max_length=50)  # with purge: these clips too (the owner named them)
     allow_public: bool = False  # with clip_ids: the owner confirmed deleting those even if they are public
-    dest_id: int | None = None  # with words: the niche words of this channel ("" = remove them)
+    dest_id: int | None = None  # with words / blocked: the niche words of this channel ("" = remove them)
     words: str | None = Field(None, max_length=2000)
+    blocked: str | None = Field(None, max_length=2000)  # "Never post videos about": words this channel never posts ("" = none)
 
 
 @app.get("/api/admin/niche-guard")
@@ -2861,6 +2865,12 @@ def admin_niche_guard(body: NicheGuardIn):
         with SessionLocal() as s:
             _get(s, Destination, body.dest_id)
         out["words"] = niche_guard.set_words(body.dest_id, body.words)
+    if body.blocked is not None:
+        if body.dest_id is None:
+            raise HTTPException(400, "Say which channel the blocked words are for (dest_id).")
+        with SessionLocal() as s:
+            _get(s, Destination, body.dest_id)
+        out["blocked"] = niche_guard.set_blocked(body.dest_id, body.blocked)
     if body.apply:
         out["result"] = niche_guard.apply(force=body.force)
     if body.private:
@@ -2937,6 +2947,9 @@ app.router.routes.extend(_longvideo.router().routes)
 from . import films as _films  # noqa: E402  (cinematic food films made by the helper PC: their own addresses)
 
 app.router.routes.extend(_films.router().routes)
+from . import plan as _plan  # noqa: E402  (the plan to a last day: forecast card, popularity floor, self-correction)
+
+app.router.routes.extend(_plan.router().routes)
 
 
 class CommentIn(BaseModel):
@@ -4569,6 +4582,18 @@ def _collect_jobs(can, room: dict, llm: bool, knows_ai: bool, now) -> list[dict]
         with SessionLocal() as s:
             want_ai = get_setting("ai_wanted") == "1" or s.query(Channel).filter(
                 Channel.kind == "reel", Channel.auto_scripts.is_(True)).count() > 0
+    from . import botpause
+
+    yt = [botpause.allowed(now)]  # jobs that ask YouTube: None = as usual, 0 = paused after its bot check, 1 = one, carefully
+
+    def yt_ok() -> bool:
+        return yt[0] is None or yt[0] > 0
+
+    def yt_took():
+        if yt[0] is not None:
+            yt[0] -= 1
+            botpause.sent(now)  # the single download after a pause: the next waits for its answer
+
     with SessionLocal() as s:
         for c in s.query(Clip).filter(Clip.status == "fetching").order_by(Clip.id).limit(20):
             if not fits(dl=True) or not free(c.job_lease):
@@ -4579,6 +4604,8 @@ def _collect_jobs(can, room: dict, llm: bool, knows_ai: bool, now) -> list[dict]
             own_file = p.mode == "original" and (p.license or "").endswith("(my own video)")
             if p.mode == "original" and not own_file and not workers.can_do(can, "reel"):
                 continue  # a reel is made by a helper with ReelGen (the PC), never by the phone
+            if p.mode != "original" and not yt_ok():
+                continue  # YouTube's bot check: downloads wait (not a try, never marked failed for it; app/botpause.py)
             wants_caps = p.mode != "original" and not c.captions and _wants_captions(s, p, c)
             if wants_caps and no_caps and leave_for_captioner():
                 continue  # the clip would go up without captions: the helper PC writes them
@@ -4605,9 +4632,11 @@ def _collect_jobs(can, room: dict, llm: bool, knows_ai: bool, now) -> list[dict]
                 # no subtitles on YouTube: the helper writes them (a helper without Whisper sends the video without)
                 job["transcribe"], job["hint"] = True, f"{p.title} {' '.join(p.tags or [])} {(p.description or '')[:300]}"
             take(job, dl=True)
+            yt_took()
         if workers.can_do(can, "source"):  # the long video's segments: the same "source" job (app/longvideo.py)
             try:
-                _longvideo.helper_jobs(now, JOB_LEASE, lambda: fits(dl=True), lambda job: take(job, dl=True))
+                _longvideo.helper_jobs(now, JOB_LEASE, lambda: fits(dl=True) and yt_ok(),
+                                       lambda job: (take(job, dl=True), yt_took()))
             except Exception:  # noqa: BLE001  (never stops the other jobs)
                 import logging
 
@@ -4623,6 +4652,8 @@ def _collect_jobs(can, room: dict, llm: bool, knows_ai: bool, now) -> list[dict]
             for p in s.query(Project).filter(Project.analysis_pending.is_(True)).order_by(Project.id).limit(5):
                 if not free(p.analysis_lease) or not fits():
                     continue
+                if not yt_ok():
+                    continue  # replays / comments / captions are read from YouTube too: they wait with the downloads
                 if (p.quick or {}).get("captions", True) and no_caps and leave_for_captioner():
                     continue  # the caption track is read by the helper PC (the server is blocked from it)
                 if (p.analysis_tries or 0) >= MAX_JOB_TRIES:
@@ -4634,6 +4665,7 @@ def _collect_jobs(can, room: dict, llm: bool, knows_ai: bool, now) -> list[dict]
                 p.analysis_lease, p.analysis_tries = now, (p.analysis_tries or 0) + 1
                 take({"type": "analyze", "project_id": p.id, "video_id": p.video_id,
                       "captions": bool((p.quick or {}).get("captions", True))})
+                yt_took()
         if ai_on and llm and workers.can_do(can, "script"):
             for ch in s.query(Channel).filter(Channel.kind == "reel", Channel.auto_scripts.is_(True), Channel.script_wanted.isnot(None)):
                 w = dict(ch.script_wanted or {})  # Postgres keeps an empty JSON value as 'null', which passes IS NOT NULL
@@ -4718,7 +4750,7 @@ def worker_captions(cid: int, body: CaptionsIn, request: Request):
     return {"ok": True, "lines": len(cues)}
 
 
-HELPER_DOWNLOADS = 3  # video downloads handed to a helper in one go (it runs them side by side)
+HELPER_DOWNLOADS = 3  # video downloads handed to a helper in one go (it runs them one after another, with a short wait between)
 JOB_LEASE = timedelta(minutes=40)  # a helper that took a job gets this long before another may take it
 MAX_JOB_TRIES = 3
 
@@ -4739,14 +4771,18 @@ def _save_upload(file: UploadFile, dest: Path, limit: int):
 @app.post("/api/worker/source/{cid}")
 def worker_source(cid: int, request: Request, file: UploadFile = File(...)):
     _worker_or_401(request)
+    from . import botpause
+
     with SessionLocal() as s:
         c = _get(s, Clip, cid)
         if c.status != "fetching" and _longvideo.wanted(cid) is not None:  # a segment for a long video (the clip
             s.close()  # itself is not touched)
             try:
-                return _longvideo.deliver(cid, file.file)
+                done = _longvideo.deliver(cid, file.file)
             except ValueError as e:
                 raise HTTPException(413, str(e))
+            botpause.success()  # YouTube let a download through: the bot-check pauses are over
+            return done
         if c.status != "fetching":
             raise HTTPException(409, f"Clip is '{c.status}', not waiting for a video")
         original = s.get(Project, c.project_id).mode == "original"
@@ -4760,6 +4796,8 @@ def worker_source(cid: int, request: Request, file: UploadFile = File(...)):
             tmp.unlink(missing_ok=True)
             raise HTTPException(409, "Already delivered")
         tmp.replace(dest)
+        if not original:
+            botpause.success()  # YouTube let a download through: the bot-check pauses are over (app/botpause.py)
         if original:  # the reel's own length is the clip
             from .ingest import stream_seconds
 
@@ -5169,6 +5207,19 @@ def worker_fail(cid: int, body: WorkerFailIn, request: Request):
             s.commit()  # (the lease stays: the next try comes after it runs out, not on the next poll)
         return {"ok": True}
     _worker_or_401(request)
+    from . import botpause
+
+    if body.kind == "analyze" and botpause.is_bot(body.error):
+        # YouTube's bot check: not this video's fault. The try is given back, the video keeps waiting (it is read once
+        # downloads work again) and downloads pause for this account
+        with SessionLocal() as s:
+            p = _get(s, Project, cid)
+            if p.analysis_pending:
+                p.analysis_lease, p.analysis_tries = None, max(0, (p.analysis_tries or 0) - 1)
+                p.analysis_since = utcnow()  # the 6-hour rule counts from the pause, not from before it
+                s.commit()
+        botpause.hit(what=f"reading video of project {cid}")
+        return {"ok": True, "paused": True}
     if body.kind == "analyze":  # cid is a project id here: continue with a fallback slice
         with SessionLocal() as s:
             p = _get(s, Project, cid)
@@ -5186,7 +5237,16 @@ def worker_fail(cid: int, body: WorkerFailIn, request: Request):
         elif body.kind == "script":
             pass
         elif body.kind == "source" and c.status != "fetching" and _longvideo.seg_failed(cid, body.error or ""):
-            pass  # a long video's segment: tried again, left out after 3 tries (app/longvideo.py)
+            if botpause.is_bot(body.error):  # (seg_failed gave the segment's try back)
+                botpause.hit(what=f"long-video segment of clip {cid}")
+        elif c.status == "fetching" and body.kind == "source" and botpause.is_bot(body.error):
+            # YouTube's bot check on the helper's address: not this clip's fault. The try is given back, the clip keeps
+            # waiting, and no download is handed out until the pause ends (2 h, doubling to 12 h; app/botpause.py)
+            c.job_lease, c.fetch_tries = None, max(0, (c.fetch_tries or 0) - 1)
+            c.fetch_since = utcnow()  # the 24-hour "no helper fetched it" rule counts from here
+            s.commit()
+            botpause.hit(what=f"clip {cid}")
+            return {"ok": True, "paused": True}
         elif c.status == "fetching":
             c.job_lease = None  # let it be tried again (up to 3 times in all)
             if (c.fetch_tries or 0) >= MAX_JOB_TRIES or "private" in body.error.lower() or "removed" in body.error.lower():

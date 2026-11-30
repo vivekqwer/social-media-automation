@@ -89,7 +89,7 @@ def niche(s=None) -> dict | None:
         dests = ([main] if main else []) + [d for d in s.query(Destination).order_by(Destination.id) if not main or d.id != main.id]
         for d in dests:
             prof = niche_guard.profile(s, d.id)
-            if not prof:
+            if not prof or prof.get("niche") is False:  # only blocked words: no niche to look for
                 continue
             keys = [ch.niche for ch in s.query(Channel).filter(Channel.destination_id == d.id, Channel.auto.is_(True),
                                                                 Channel.niche.isnot(None), Channel.niche != "")]
@@ -640,7 +640,7 @@ def popular_video_ids(channel_url: str, seen: set, n: int, dest_id: int | None) 
                 from . import niche_guard
 
                 prof = niche_guard.profile(s, dest_id)
-            if prof:
+            if prof and prof.get("niche") is not False:
                 low = prof["label"].lower()
                 nn = {"prof": prof, "food": "food" in low or "khana" in low}
         except Exception:  # noqa: BLE001

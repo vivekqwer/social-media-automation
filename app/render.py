@@ -144,6 +144,55 @@ def layout(clip: Clip, W: int, H: int, src_size: tuple | None) -> str:
     return fit if fit in ("full", "wide") else "full"
 
 
+# Shorts (9:16) start and end on a HARD CUT. The "fade" effect used to fade the picture in from black for 0.4 s and
+# out to black at the end. With the strong first second (app/hookopen.py) in front, that fade-in sat right behind the
+# opening: the picture went almost black at ~1.6 s, exactly when a viewer decides to swipe; and the fade-out stopped
+# the Short from looping. Clip.cut_v says what the finished video carries (None = made before this, -1 = a re-make
+# for it failed, 0 = not a Short, CUT_VERSION = hard cuts). Waiting clips are made again by the one look re-make job
+# (subscribe_anim.remake_tick: a full render, because the fade is inside body.mp4). 16:9 videos keep their fades.
+CUT_VERSION = 1
+
+
+def hard_cut(clip) -> bool:
+    """A Short: its picture never fades from / to black at the start and the end."""
+    return getattr(clip, "aspect", None) == "9:16"
+
+
+def cut_version(clip) -> int:
+    return CUT_VERSION if hard_cut(clip) else 0
+
+
+def lacks_cut(clip) -> bool:
+    """A Short whose video was made while the "fade" effect still darkened its first and last frames."""
+    if not hard_cut(clip) or "fade" not in (getattr(clip, "effects", None) or []):
+        return False
+    if getattr(clip, "pc_item_id", None):
+        return False  # a video from the PC folder goes up as it is
+    kw = getattr(clip, "kw", None)
+    if isinstance(kw, dict) and ("long" in kw or "film" in kw):
+        return False  # long videos and films have their own renderers (and keep their fades)
+    v = getattr(clip, "cut_v", None)
+    return v is None or 0 <= v < CUT_VERSION  # -1: the re-make failed (the re-make button tries those again)
+
+
+def needs_cut(clip) -> bool:
+    """A WAITING Short (never one on YouTube) that still carries the old fades and can be made again."""
+    if getattr(clip, "youtube_id", None) or getattr(clip, "status", None) not in ("queued", "rendered"):
+        return False
+    if not lacks_cut(clip):
+        return False
+    try:  # my own video / a reel: only while its file is still here (nothing can fetch it again)
+        from sqlalchemy.orm import object_session
+
+        s = object_session(clip)
+        p = s.get(Project, clip.project_id) if s is not None and clip.project_id else None
+        if p is not None and p.mode == "original" and own_source(clip.id) is None:
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
 def build_filter(clip: Clip, W: int, H: int, dur: float, workdir: Path, has_voice: bool, has_audio: bool = True,
                  credit: str = "", subject: float | None = None, src_size: tuple | None = None,
                  voice_dur: float = 0.0, banner: dict | None = None, cta: dict | None = None,
@@ -181,7 +230,7 @@ def build_filter(clip: Clip, W: int, H: int, dur: float, workdir: Path, has_voic
         ]
     if "bw" in fx:
         chain.append("hue=s=0")
-    if "fade" in fx:
+    if "fade" in fx and not hard_cut(clip):  # a Short starts and ends on a hard cut (see CUT_VERSION)
         chain += ["fade=t=in:st=0:d=0.4", f"fade=t=out:st={max(dur - 0.4, 0):.2f}:d=0.4"]
     ass_ovs = []
     k = H / DIMS[clip.aspect][1] if clip.aspect in DIMS else 1.0  # Full HD 16:9: sizes were chosen for 720p
@@ -477,6 +526,7 @@ def run_render(clip_id: int):
         error, extra = None, {}
         try:
             clip.output_path = extra["output_path"] = str(render_clip(project, clip))  # the thumbnail needs it
+            extra["cut_v"] = cut_version(clip)  # a Short made now starts and ends on a hard cut (CUT_VERSION)
             final = "queued" if (clip.autoqueue and clip.title and clip.description) else "rendered"
             if not clip.thumb_custom and not _keeps_thumb(clip):
                 try:

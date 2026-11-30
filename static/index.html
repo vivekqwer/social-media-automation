@@ -226,6 +226,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
         <div id="alerts"></div>
         <div class="card" id="setup" style="margin-bottom:16px"><div class="ch"><div><h3>What you need to do</h3><p id="su-sub">Everything that needs you, in one place. The rest runs by itself.</p></div><span class="badge" id="su-badge">…</span></div><div class="cb" id="su-list"></div></div>
         <div class="card" id="health" style="margin-bottom:16px"><div class="ch"><div><h3>Problems &amp; fixes</h3><p>Everything that needs attention, with a button to fix it.</p></div><button class="btn outline sm" id="hl-refresh">Check again</button></div><div class="cb" id="hl-list"></div></div>
+        <div class="card hide" id="pl-card" style="margin-bottom:16px"><div class="ch"><div><h3 id="pl-title">Plan</h3><p>How many days your videos last, whether new ones keep coming, and what the system does when they run short. Videos are made day by day, never a whole year at once.</p></div><span class="badge" id="pl-badge">…</span></div><div class="cb sm" id="pl-body" style="line-height:1.7"></div></div>
         <div class="card" style="margin-bottom:16px">
           <div class="ch"><div><h3>Add a source</h3><p id="h-help">Channel link, @handle or name. Paste a single video link to clip it yourself.</p></div></div>
           <div class="cb">
@@ -421,7 +422,8 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
               <div class="cb sm" style="line-height:1.7">
                 <div id="gf-hook"><b>Hook titles</b> — short titles that make people curious, in your channel's title language. Clips cut from the same video get different titles. Your own videos and titles you edited stay as they are.</div>
                 <div id="gf-retitle"><b>Scheduled videos get the new titles</b> — videos already on YouTube but not public yet, <span id="gf-rt-n">up to 20 a day</span>. Uploads always come first.</div>
-                <div id="gf-niche"><b>One topic per channel</b> — clips clearly off your channel's topic are parked (never deleted) and such videos are skipped. <span id="gf-nz-n"></span></div>
+                <div id="gf-niche"><b>One topic per channel</b> — clips clearly off your channel's topic are parked (never deleted) and such videos are skipped. <span id="gf-nz-n"></span>
+                  <div id="gf-nzset" class="row hide" style="gap:8px;margin-top:6px;flex-wrap:wrap;align-items:flex-end"><label class="f" style="margin:0"><span class="mut">Super Admin — channel</span><select id="gf-nzd" style="width:auto"></select></label><label class="f" style="margin:0;flex:1;min-width:150px"><span class="mut">Its topic words</span><input id="gf-nzw" maxlength="2000" placeholder="e.g. food"></label><label class="f" style="margin:0;flex:1;min-width:150px"><span class="mut">Never post videos about</span><input id="gf-nzb" maxlength="2000" placeholder="e.g. beef, red meat (commas between)"></label><button class="btn sm" id="gf-nzgo">Save</button></div></div>
                 <div id="gf-short"><b>Shorter clips</b> — new sources make 20-second clips that end at a pause in the speech when captions are there.</div>
                 <div id="gf-hookopen" class="row" style="gap:10px;align-items:flex-start;flex-wrap:nowrap;margin-top:4px"><img id="gf-ho-img" alt="How a Short opens" style="width:72px;height:128px;object-fit:cover;border-radius:8px;flex:none;background:#26303d"><div><b>Strong first second</b> — every Short opens with its most exciting moment (about 1.5 s, picked from the most-replayed part, the loudest and busiest moment) with 2–4 big words from the thumbnail, then plays from its normal start. The title band with your face stays. Clips waiting to upload get it by themselves, one at a time; upload times stay the same. <span id="gf-ho-n" class="mut"></span></div></div>
                 <div id="gf-posts" class="mut"></div>
@@ -1192,6 +1194,7 @@ $('#hl-refresh').onclick=()=>once(loadHealth,$('#hl-refresh'));
 async function loadDash(){
   if(!OV){$('#kpis').innerHTML=Array.from({length:4},()=>'<div class="card stat"><div class="sk" style="height:70px"></div></div>').join('');['#d-review','#d-up','#d-rec','#d-fail','#d-pipe'].forEach(s=>$(s).innerHTML=skel(2))}
   try{await loadOverview()}catch(e){return fail(e)}
+  loadPlan();
   const c=OV.counts;
   const st=[['Sources',OV.sources,'rss',OV.videos_analyzed+' videos analysed'],['Ready to review',c.rendered,'inbox',c.rendered?'Waiting for you':'All clear'],['Scheduled',c.queued+c.uploading,'clock',c.uploading?c.uploading+' uploading now':'Going out on schedule'],['Uploaded',c.uploaded,'upload',c.failed?c.failed+' failed':'No failures']];
   $('#kpis').innerHTML=st.map(([k,v,i,d])=>`<div class="card stat"><div class="l">${k}<span class="ic">${ico(i)}</span></div><div class="v">${v}</div><div class="d">${esc(d)}</div></div>`).join('');
@@ -1200,6 +1203,7 @@ async function loadDash(){
   else if(!DESTS.length)al+=`<div class="alert">${ico('alert')}No YouTube channel connected yet.<a href="/auth/login" class="btn sm">Connect your channel</a></div>`;
   if(DESTS.some(d=>d.needs_reconnect))al+=`<div class="alert bad">${ico('alert')}Your YouTube channel login needs to be renewed.<a href="/auth/login" class="btn sm">Reconnect</a></div>`;
   (DESTS.filter(d=>d.paused)).forEach(d=>{al+=`<div class="alert bad">${ico('alert')}<span><b>Uploads to ${esc(d.name)} are paused.</b> ${esc(d.paused_reason||'')} Clips stay queued until you resume.</span><button class="btn sm" data-resume="${d.id}">Resume uploads</button></div>`});
+  const bp=(OV.helper||{}).bot_pause;if(bp&&bp.until)al+=`<div class="alert" id="bot-pause">${ico('clock')}<span>YouTube is asking this PC to prove it is not a robot; downloads are paused until ${esc(when(bp.until))}. Videos already made keep going out.</span></div>`;
   const hp=OV.helper||{},hst=hp.stuck!=null?hp.stuck:(hp.online?0:hp.waiting);if(hst)al+=`<div class="alert bad">${ico('alert')}<span><b>Helper PC is offline</b> — ${hst} job${hst===1?'':'s'} waiting${hp.last_seen?' (last seen '+when(hp.last_seen)+')':''}. Start it, or run <b>worker\\install_autostart.bat</b> once so it always starts by itself.</span></div>`;
   if(OV.thumbs_pending&&(OV.thumbs_verified||OV.thumbs_limit>=OV.thumbs_pending))al+=`<div class="alert">${ico('image')}<span><b>${OV.thumbs_pending} thumbnail${OV.thumbs_pending===1?' is':'s are'} waiting.</b> YouTube's daily limit for thumbnail changes is reached — they are sent again automatically tomorrow. Nothing to do.</span></div>`;
   else if(OV.thumbs_pending)al+=`<div class="alert">${ico('image')}<span><b>${OV.thumbs_pending} thumbnail${OV.thumbs_pending===1?' is':'s are'} waiting.</b> YouTube allows custom thumbnails only after the channel's phone number is verified. Verify once — they are sent automatically (checked every 30 minutes).</span><a class="btn sm" href="https://www.youtube.com/verify" target="_blank" rel="noopener">Verify phone</a></div>`;
@@ -1605,10 +1609,53 @@ async function loadGrowth(){try{const r=await api('/api/settings/growth'),on=r.o
   ['hook','retitle','niche','short','hookopen'].forEach((k,i)=>{const el=$('#gf-'+k);if(el)el.classList.toggle('hide',!on[['titles.hook','titles.retitle','niche.guard','clips.short','clips.hook_open'][i]])});
   if(on['clips.hook_open']){const im=$('#gf-ho-img');if(im&&!im.getAttribute('src'))im.src='/api/hook-open/preview.jpg';const ho=r.hook_open||{};$('#gf-ho-n').textContent=ho.stopped?ho.stopped:ho.waiting?`${ho.waiting} waiting clip(s) still to get it (about ${ho.minutes} min when the server is free).`:''}
   if(r.retitle)$('#gf-rt-n').textContent=`up to ${r.retitle.per_day} a day (${r.retitle.done} done so far, ${r.retitle.today} today)`;
-  const nz=r.niche||{};$('#gf-nz-n').textContent=nz.at?`Last check ${when(nz.at)}: ${nz.parked||0} parked.`:'';
+  const nz=r.niche||{};$('#gf-nz-n').textContent=nz.at?`Last check ${when(nz.at)}: ${nz.parked||0} parked.`+(nz.refused?` Not parked: ${nz.refused_off||'some'} waiting clip(s) look off topic`+(nz.refused_blocked?` (${nz.refused_blocked} about a blocked word)`:'')+` — that is more than 40% of a channel's line, so nothing was parked there and they still go out. Check the channel's topic and blocked words.`:''):'';
+  nzAdmin(!!on['niche.guard']);
   const p=r.posts||{};$('#gf-posts').textContent=p.n?`Public posts a day: ${p.n} (${p.times} India time).`:'';
   const ps=$('#gf-pset'),pn=$('#gf-pn');if(ps&&pn){const sup=ME&&ME.role==='super';ps.classList.toggle('hide',!sup);
     if(sup){const ch=p.choices||{};pn.innerHTML=[1,2,3,4,5].map(k=>`<option value="${k}">${k} a day${ch[k]?' — '+esc(ch[k]):''}</option>`).join('');pn.value=String(p.n||2)}}}catch(e){}}
+const plDay=d=>d?new Date(d+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'}):'';
+const plNum=n=>Number(n||0).toLocaleString('en-IN');
+let PL_AT=0;
+async function loadPlan(force){const card=$('#pl-card');if(!card)return;if(!can('plan.view')){card.classList.add('hide');return}
+  if(!force&&Date.now()-PL_AT<300000)return;PL_AT=Date.now();
+  let r;try{r=await api('/api/plan')}catch(e){card.classList.add('hide');return}
+  card.classList.remove('hide');$('#pl-title').textContent='Plan to '+plDay(r.horizon);
+  const chs=r.channels||[],short=chs.some(c=>c.forecast.state==='short'),unk=chs.some(c=>c.forecast.state==='unknown');
+  const b=$('#pl-badge');b.textContent=!chs.length?'No channel yet':short?'Runs short':unk?'Not known yet':'On track';b.className='badge '+(short?'failed':unk?'outline':'uploaded');
+  const R=r.reasons||{},away=o=>Object.keys(o||{}).filter(k=>o[k]>0).map(k=>`${o[k]} ${esc(R[k]||k)}`).join(', ');
+  let h=chs.map(c=>{const sup=c.supply_7==null?'not known yet (fewer than 7 days of clips)':`${c.supply_7} a day this week`+(c.supply_14==null?'':`, ${c.supply_14} a day over two weeks`);
+    const ta=away(c.turned_away);
+    return `<div style="margin-bottom:10px"><b>${esc(c.channel||'Channel')}</b> — ${c.posts_per_day?c.posts_per_day+' videos a day':'videos a day not set'}.
+      ${c.ahead} video(s) already have their day`+(c.last_day?` (the last one on ${plDay(c.last_day)}, about ${Math.round(c.runway_days||0)} days)`:'')+`.`
+      +(c.needed!=null?` ${plNum(c.needed)} more are needed to ${plDay(r.horizon)}; they are made day by day.`:'')
+      +`<br>New clips coming in: ${sup}.<br><b>${esc(c.forecast.text)}</b>`
+      +(ta?`<br><span class="mut">Not used in the last 14 days: ${ta}.</span>`:'')
+      +(c.doing||[]).map(x=>`<br>→ ${esc(x)}`).join('')+`</div>`}).join('')||'<div class="mut">Connect a YouTube channel first.</div>';
+  const tv=away(r.turned_videos);if(tv)h+=`<div class="mut">Videos skipped before cutting (last 14 days): ${tv}.</div>`;
+  const f=r.floor||{};
+  h+=`<div id="pl-floor" class="mut"><label class="row" style="gap:8px;display:inline-flex;margin-right:6px"><span class="switch"><input type="checkbox" id="pl-fl" ${f.on?'checked':''}><i></i></span></label>`+(f.on?`Only popular videos are cut: at least ${plNum(f.views)} views or ${plNum(f.per_day)} views a day`+(f.level>0?' (lowered by itself so that enough videos pass)':'')+'.':'Popular-only is switched off: every video of your sources may be cut.')+`</div>`;
+  h+=`<div class="mut">Server space: ${r.disk_free_gb==null?'not known':r.disk_free_gb+' GB free'} (new clips wait below ${r.disk_min_gb} GB) · up to ${r.queue_cap} videos wait per channel · helper PC ${r.helper_online==null?'not known':r.helper_online?'online':'offline'}.</div>`;
+  h+=`<label id="pl-auto-box" class="row" style="gap:8px;margin-top:8px"><span class="switch"><input type="checkbox" id="pl-auto" ${r.auto?'checked':''}><i></i></span>When clips run short for 3 days, switch on up to 2 new sources of my channel's own topic a day (each can be undone here)</label>`;
+  if((r.added||[]).length)h+=`<div style="margin-top:6px"><b>Sources the plan switched on</b>`+r.added.map(a=>`<div class="row" style="gap:8px;justify-content:space-between"><span>${esc(a.name||a.query)} <span class="mut">— ${esc(a.why||'')}</span></span><button class="btn outline sm" data-plundo="${a.id}">Undo</button></div>`).join('')+`</div>`;
+  if((r.notes||[]).length)h+=`<div class="mut" style="margin-top:6px;font-size:12px">${r.notes.map(esc).join(' ')}</div>`;
+  $('#pl-body').innerHTML=h;
+  const pf=$('#pl-fl');if(pf)pf.onchange=()=>once(async()=>{await api('/api/plan/floor','POST',{on:pf.checked});toast(pf.checked?'Only popular videos are cut':'Every video of your sources may be cut');loadPlan(true)});
+  const au=$('#pl-auto');if(au)au.onchange=()=>once(async()=>{await api('/api/plan','POST',{auto:au.checked});toast(au.checked?'The plan fixes a shortfall by itself':'Switched off: nothing is added by itself');loadPlan(true)});
+  $$('[data-plundo]',$('#pl-body')).forEach(x=>x.onclick=()=>once(async()=>{if(!confirm('Switch this source off again? Nothing is deleted and clips already made stay. The plan will not add it again.'))return;
+    await api('/api/plan/undo','POST',{source_id:+x.dataset.plundo});toast('Switched off');loadPlan(true)},x))}
+let NZ_ROWS=[];
+function nzFill(){const row=NZ_ROWS.find(x=>String(x.dest_id)===$('#gf-nzd').value)||{};$('#gf-nzw').value=row.words||'';$('#gf-nzb').value=row.blocked||''}
+async function nzAdmin(on){const box=$('#gf-nzset');if(!box)return;const sup=on&&ME&&ME.role==='super';box.classList.toggle('hide',!sup);if(!sup)return;
+  try{const r=await api('/api/admin/niche-guard');NZ_ROWS=r.channels||[];const sel=$('#gf-nzd'),keep=sel.value;
+    sel.innerHTML=NZ_ROWS.map(x=>`<option value="${x.dest_id}">${esc(x.channel||('Channel '+x.dest_id))}</option>`).join('');
+    if(keep&&NZ_ROWS.some(x=>String(x.dest_id)===keep))sel.value=keep;
+    if(document.activeElement!==$('#gf-nzw')&&document.activeElement!==$('#gf-nzb'))nzFill()}catch(e){box.classList.add('hide')}}
+$('#gf-nzd').onchange=nzFill;
+$('#gf-nzgo').onclick=()=>once(async()=>{const dest_id=+$('#gf-nzd').value;if(!dest_id){toast('Connect a channel first');return}
+  const r=await api('/api/admin/niche-guard','POST',{dest_id,words:$('#gf-nzw').value.trim(),blocked:$('#gf-nzb').value.trim()});
+  NZ_ROWS=(r.preview&&r.preview.channels)||NZ_ROWS;const row=NZ_ROWS.find(x=>x.dest_id===dest_id)||{};
+  toast(row.refused?`Saved — but ${row.off.length} of ${row.waiting} waiting clips would be parked`+(row.blocked_off?` (${row.blocked_off} about a blocked word)`:'')+`: that is more than 40%, so NOTHING is parked and they still go out. Check the words.`:row.off&&row.off.length?`Saved — ${row.off.length} waiting clip(s) are off topic now; they are parked at the next check (never deleted)`:'Saved')},$('#gf-nzgo'));
 $('#gf-pgo').onclick=()=>once(async()=>{const n=+$('#gf-pn').value;
   if(!confirm(`${n} public posts a day for this copy?
 
@@ -2200,7 +2247,7 @@ const PERM_HIDE={'page.quick':'#top-quick,#nav-quick',
   'cookies.manage':'.card:has(#ck-text)','affiliate.use':'.card:has(#af-list)','account.rename':'details:has(#br-name)','account.upgrade':'details:has(#up-n)',
   'phone.use':'#ph-card','keywords.use':'#e-kw,#e-meta,.card:has(#kr-out)','ideas.autotune':'label:has(#ww-tune)','clips.reminder':'.card:has(#rm-on),label:has(#e-cta)','clips.subscribe_anim':'.card:has(#sa-on),label:has(#e-sa)','clips.hook_open':'#gf-hookopen,label:has(#e-ho)',
   'clips.pc_folder':'#pc-card,[data-pcf]','clips.quality':'#qc-card,[data-qc],#e-qc','backup.use':'#bk-card','strikes.reply':'label:has(#st-auto),[data-st=send]','permissions.auto':'#pm-auto-box','creators.discover':'#pm-disc',
-  'videos.long':'#lv-card','videos.films':'#fm-card','titles.hook':'#gf-hook,#e-hook','titles.retitle':'#gf-retitle','niche.guard':'#gf-niche','clips.short':'#gf-short'};
+  'videos.long':'#lv-card','videos.films':'#fm-card','titles.hook':'#gf-hook,#e-hook','titles.retitle':'#gf-retitle','niche.guard':'#gf-niche','clips.short':'#gf-short','plan.view':'#pl-card','plan.autofix':'#pl-auto-box,[data-plundo]','sources.popular':'#pl-floor'};
 const PERM_LOCK={'sources.edit':'[data-sdest],[data-lang],label.switch:has([data-autoup])'};
 function applyAccess(){
   let st=$('#acl-style');if(!st){st=document.createElement('style');st.id='acl-style';document.head.appendChild(st)}

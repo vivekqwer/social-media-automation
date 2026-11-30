@@ -690,7 +690,21 @@ FULL_PENDING_MAX = timedelta(hours=12)  # a full re-make not done by then: the c
 UPLOAD_SAFE = timedelta(hours=48)  # never taken / given back when its upload may come within this
 FULL_MARGIN = FULL_PENDING_MAX + timedelta(hours=24)  # never started for a clip public sooner than this
 GIVE_BACK = timedelta(hours=24)  # a pending clip public sooner than this is given back at once
-FREE_DISK_MIN = int(1.5 * 1024 ** 3)
+FREE_DISK_MIN = int(1.5 * 1024 ** 3)  # free space before a clip WITHOUT any finished video is made (a new file on the disk)
+# A full re-make of a clip that HAS its finished video only replaces that file. While it runs the folder holds, next
+# to the old video: the downloaded section (the helper's upload: src/*.part, then renamed), body.mp4, the copy that
+# becomes out.mp4, hook.mp4 and the final out.tmp.mp4 — measured on a real 14 s 1080x1920 render (test_growth2):
+# section 13.4 MB + body 3.4 + opening 0.7 + two copies of the finished video 3.1 each = 23.8 MB; by the same sum a
+# 20 s clip from a 1080p source stays under about 80 MB. Only ONE runs at a time on the whole server (all accounts),
+# and when it is done the folder is put back to what it held before (_tidy), so the net change is the new video
+# minus the old one. 300 MB is more than ten times the measured peak. (New clips still wait below autopilot's own
+# limit, and a clip that has no video at all below FREE_DISK_MIN.)
+REMAKE_FREE_MIN = 300 * 1024 ** 2
+# one helper PC serves every account: full re-makes are bounded across ALL accounts (kept in the owner's copy), not
+# only per account — one at a time on the whole server, FULL_PER_DAY_ALL a day together, customers before the owner
+SHARED_KEY = "remake_full_all"  # {"day": {"d", "n"}, "busy": {"tid", "cid", "at"}, "want": {tenant: iso}}
+FULL_PER_DAY_ALL = 24
+WANT_FRESH = timedelta(minutes=10)  # a customer had a full re-make ready this lately: the owner's copy waits
 HELPER_WINDOW = timedelta(minutes=30)
 BLOCK_MEMORY = timedelta(hours=6)  # a full re-make ended in "fetching"/"failed": the server counts as blocked this long
 _state_lock = threading.RLock()  # every read-change-write of the state below (one server process)
@@ -745,14 +759,17 @@ def _any_on() -> bool:
 
 
 def _needs(clip, cfg: dict, rcfg: dict | None = None) -> bool:
-    """A waiting clip whose finished video lacks the current look: the sticker, or the strong first second."""
+    """A waiting clip whose finished video lacks the current look: the sticker, the strong first second, or the
+    hard cuts of a Short (no fade from / to black)."""
     if clip.youtube_id or clip.pc_item_id or clip.status not in WAITING:
         return False
     if _needs_sticker(clip, cfg, rcfg):
         return True
     from . import hookopen
+    from .render import needs_cut
 
-    return hookopen.needs(clip)
+    # ... or a Short still made with the old fade from / to black (render.CUT_VERSION): whatever the two switches say
+    return hookopen.needs(clip) or needs_cut(clip)
 
 
 def _needs_sticker(clip, cfg: dict, rcfg: dict | None = None) -> bool:
@@ -824,19 +841,22 @@ def status() -> dict:
 
     from . import hookopen
 
+    from .render import needs_cut
+
     st = _rstate()
     on = _any_on()
-    rows = waiting() if on else []
+    rows = waiting()  # with both switches off: only Shorts that still carry the old fades (render.needs_cut)
     hook = [hookopen.needs(c) for c in rows]
-    # a clip without body.mp4 is rendered in full (download / helper PC); so is one that needs the opening without it
-    full = sum(1 for c, h in zip(rows, hook) if not (_files(c)[1] or (_files(c)[2] and not h)))
+    # a clip without body.mp4 is rendered in full (download / helper PC); so is one that needs the opening without it,
+    # and every Short that still fades from / to black (the fade is inside body.mp4)
+    full = sum(1 for c in rows if _needs_full(c))
     # one at a time; the next starts as soon as the render worker is free (new clips always go first). When the worker
     # is busy all the time, only the 2-minute tick starts one: minutes_if_busy
     secs = (len(rows) - full) * SECONDS_EACH + full * SECONDS_FULL + sum(hook) * hookopen.SECONDS_EXTRA
     return {"on": on, "waiting": len(rows), "need_full_render": full, "minutes": int(math.ceil(secs / 60)) if rows else 0,
             "minutes_if_busy": int(math.ceil(len(rows) * max(SECONDS_EACH, TICK_SECONDS) / 60)) if rows else 0,
             "done": st["done"], "failed": st["failed"], "stopped": st["stopped"], "full_render_waiting": len(st["pending"]),
-            "version": VERSION, "hook_waiting": sum(hook)}
+            "version": VERSION, "hook_waiting": sum(hook), "cut_waiting": sum(1 for c in rows if needs_cut(c))}
 
 
 def restart() -> dict:
@@ -850,6 +870,8 @@ def restart() -> dict:
                   .values(sub_anim_v=None))
         s.execute(update(Clip).where(Clip.hook_v == -1, Clip.status.in_(WAITING), Clip.youtube_id.is_(None))
                   .values(hook_v=None))  # the strong first second (hookopen.py) is tried again too
+        s.execute(update(Clip).where(Clip.cut_v == -1, Clip.status.in_(WAITING), Clip.youtube_id.is_(None))
+                  .values(cut_v=None))  # ... and the hard cuts of a Short (render.CUT_VERSION)
         s.commit()
     _rmod(lambda st: st.update(stopped=None, row=0))
     _start_next()
@@ -918,11 +940,13 @@ def _worker_idle(skip: tuple | None = None) -> bool:
 
 def _needs_full(c) -> bool:
     """Only a full render (download / helper PC) can give this clip the new look: no body.mp4, and no finished video
-    either, or it needs the strong first second (which cannot be laid over a finished video)."""
+    either, or it needs the strong first second (which cannot be laid over a finished video); or it is a Short that
+    still fades from / to black (the fade is inside body.mp4 itself: render.needs_cut)."""
     from . import hookopen
+    from .render import needs_cut
 
     d, body, out = _files(c)
-    return body is None and (out is None or hookopen.needs(c))
+    return (body is None and (out is None or hookopen.needs(c))) or needs_cut(c)
 
 
 def _upload_near(s, cid: int, did, publish_at, status: str, now) -> bool:
@@ -993,8 +1017,60 @@ def _full_running(st: dict) -> int:
         return n
 
 
-def full_block(st: dict | None = None, now=None) -> str | None:
-    """Why no full re-make may start now (None = it may)."""
+def _shared(fn=None):
+    """The state every account shares (in the owner's copy): read, or changed with fn(v) under the lock."""
+    from . import tenant
+    from .db import get_setting, set_setting
+
+    with _state_lock, tenant.use(tenant.OWNER):
+        try:
+            v = json.loads(get_setting(SHARED_KEY) or "{}") or {}
+        except (ValueError, TypeError):
+            v = {}
+        if not isinstance(v, dict):
+            v = {}
+        v.setdefault("day", {})
+        v.setdefault("busy", None)
+        v.setdefault("want", {})
+        if fn is None:
+            return v
+        out = fn(v)
+        set_setting(SHARED_KEY, json.dumps(v))
+        return out
+
+
+def shared_block(tid: int, now) -> str | None:
+    """Why this account may not start a full re-make because of the OTHER accounts (None = it may): one helper PC."""
+    from . import tenant
+
+    try:
+        v = _shared()
+    except Exception:  # noqa: BLE001  (the shared state cannot be read: the account's own limits still hold)
+        return None
+    day = v.get("day") or {}
+    if day.get("d") == now.strftime("%Y-%m-%d") and int(day.get("n") or 0) >= FULL_PER_DAY_ALL:
+        return "today's full re-makes are done for all accounts together (one helper PC)"
+    b = v.get("busy") or {}
+    try:
+        fresh = bool(b) and now - datetime.fromisoformat(b.get("at") or "") < FULL_PENDING_MAX + timedelta(hours=1)
+    except (TypeError, ValueError):
+        fresh = False
+    if fresh and int(b.get("tid") or 0) != int(tid):
+        return "another account's clip is being re-made (one at a time on the one helper PC)"
+    if int(tid) == tenant.OWNER:
+        for k, at in (v.get("want") or {}).items():
+            try:
+                if int(k) != tenant.OWNER and now - datetime.fromisoformat(at) < WANT_FRESH:
+                    return "customers' clips are re-made first"
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def full_block(st: dict | None = None, now=None, shared: bool = True) -> str | None:
+    """Why no full re-make may start now (None = it may). The disk bound here is the one for a re-make that replaces
+    a finished video (REMAKE_FREE_MIN); _pick asks for FREE_DISK_MIN before a clip that has no video at all."""
+    from . import tenant
     from .db import utcnow
 
     st = st if st is not None else _rstate()
@@ -1004,8 +1080,19 @@ def full_block(st: dict | None = None, now=None) -> str | None:
     day = st.get("full_day") or {}
     if day.get("d") == now.strftime("%Y-%m-%d") and int(day.get("n") or 0) >= FULL_PER_DAY:
         return "today's full re-makes are done"
-    if _free_disk() < FREE_DISK_MIN:
+    if _free_disk() < REMAKE_FREE_MIN:
         return "the server disk is nearly full"
+    if shared:
+        why = shared_block(tenant.current(), now)
+        if why:
+            return why
+    try:
+        from . import botpause
+
+        if botpause.waits(now):
+            return "downloads are paused: YouTube is asking the helper PC to prove it is not a robot"
+    except Exception:  # noqa: BLE001
+        pass
     try:
         blocked = st.get("blocked_at") and now - datetime.fromisoformat(st["blocked_at"]) < BLOCK_MEMORY
     except (TypeError, ValueError):
@@ -1046,28 +1133,41 @@ def _pick():
             full.append(c)
             continue
         return c.id
-    if not full or full_block(now=now):
+    if not full or full_block(now=now, shared=False):
         return None
+    from . import tenant
+
+    tid, pick, roomy = tenant.current(), None, _free_disk() >= FREE_DISK_MIN
     with SessionLocal() as s:
         for c in reversed(full):  # the latest publish time first: the farthest from the uploader
             d, body, out = _files(c)
             if out is None:  # no file at all (the old rule): never when its upload is due
+                if not roomy:
+                    continue  # a NEW file on the disk: only with 1.5 GB free
                 if c.status == "queued" and c.publish_at and c.publish_at - lead < now + SOON:
                     continue
-                return c.id
+                pick = c.id
+                break
             if _upload_near(s, c.id, c.destination_id, c.publish_at, c.status, now):
                 continue
-            return c.id
-    return None
+            pick = c.id
+            break
+    if pick is None:
+        return None
+    # one helper PC for every account: this account has one ready — is it its turn?
+    if tid != tenant.OWNER:
+        try:
+            _shared(lambda v: v["want"].__setitem__(str(tid), now.isoformat()))  # the owner's copy waits for customers
+        except Exception:  # noqa: BLE001
+            log.warning("look re-make: could not note a customer's turn")
+    return None if shared_block(tid, now) else pick
 
 
 def _start_next(skip: tuple | None = None):
     """Hand the next waiting clip to the render worker if it is free. Returns its id or None."""
     from . import jobs
 
-    if not _any_on():
-        return None
-    st = _rstate()
+    st = _rstate()  # (no switch check here: with both switches off, waiting() only holds Shorts with the old fades)
     if st["stopped"] or st["active"] or not _worker_idle(skip):
         return None  # stopped, one is being made, or new clips / other work go first
     if _long_waits():
@@ -1087,8 +1187,6 @@ def remake_tick():
         recover_remakes()  # a re-make that died without giving its clip back
     if _rstate()["pending"] and _rmod(_follow):  # full renders started earlier: see how they ended (even when both
         return None  # switches are off now: such a clip must still get its video back)
-    if not _any_on():
-        return None
     return _start_next()
 
 
@@ -1119,7 +1217,10 @@ def _remake(cid: int) -> str:
             return "skip"
         from . import hookopen
 
+        from .render import needs_cut
+
         hook = hookopen.needs(c)  # the strong first second is missing too (or only that); asked while still waiting
+        cut = needs_cut(c)  # a Short with the old fade from / to black inside body.mp4: only a full render removes it
         was, aq, out_path = c.status, c.autoqueue, c.output_path
         _rmod(lambda st: st["active"].__setitem__(str(cid), {"was": was, "aq": aq, "out": out_path}))
         res = s.execute(update(Clip).where(Clip.id == cid, Clip.status == was, Clip.youtube_id.is_(None))
@@ -1132,31 +1233,47 @@ def _remake(cid: int) -> str:
         d, body, out = _files(c)
         result = "fail"
         try:
-            if body is not None:  # the clean video is still here: rebuild the finished one (opening + cover + sticker)
+            if body is not None and not cut:  # the clean video is here: rebuild the finished one (opening + cover + sticker)
                 from .render import apply_short_cover
 
                 apply_short_cover(c)
                 result = "fail" if c.sub_anim_v == -1 or (hook and c.hook_v == -1) else "ok"
-            elif out is not None and not hook and c.sub_anim_v in (None, 0):  # only the finished video, no sticker yet
+            elif out is not None and not hook and not cut and c.sub_anim_v in (None, 0):  # only the finished video, no sticker yet
                 p = plan_for(c, out)
                 if p is None:
                     c.sub_anim_v, result = 0, "ok"
                 elif burn(out.parent, out.name, p, out.name):
                     c.sub_anim_v, result = VERSION, "ok"
-            elif out is None or hook:  # no clean video on the server: the normal render (a missing source -> helper PC)
+            elif out is None or hook or cut:  # no clean video on the server: the normal render (a missing source -> helper PC)
                 s.execute(update(Clip).where(Clip.id == cid).values(status="draft"))
                 s.commit()
                 old = str(out) if out is not None else None  # the finished video it has now: given back if this fails
                 pub = c.publish_at.isoformat() if c.publish_at else None
                 today = utcnow().strftime("%Y-%m-%d")
 
+                had = {"body": body is not None, "src": any(f.is_file() for f in (d / "src").iterdir()) if (d / "src").is_dir() else False}
+
                 def hand_out(st):
                     st["active"].pop(str(cid), None)
+                    # "hook": the re-make was (also) for the opening — only then is a failure a failed opening;
+                    # "had": what the folder held before, so that it is put back to that when the re-make is in
                     st["pending"][str(cid)] = {"aq": aq, "was": was, "at": utcnow().isoformat(), "out": old,
-                                               "path": out_path, "pub": pub}
+                                               "path": out_path, "pub": pub, "hook": bool(hook), "had": had}
                     day = st.get("full_day") or {}
                     st["full_day"] = {"d": today, "n": (int(day.get("n") or 0) if day.get("d") == today else 0) + 1}
                 _rmod(hand_out)
+                from . import tenant as _tn
+
+                my_tid = _tn.current()
+
+                def note_all(v):  # all accounts together: one at a time, FULL_PER_DAY_ALL a day
+                    dd = v.get("day") or {}
+                    v["day"] = {"d": today, "n": (int(dd.get("n") or 0) if dd.get("d") == today else 0) + 1}
+                    v["busy"] = {"tid": my_tid, "cid": cid, "at": utcnow().isoformat()}
+                try:
+                    _shared(note_all)
+                except Exception:  # noqa: BLE001
+                    log.warning("look re-make: could not note the shared count")
                 from .render import run_render
 
                 try:
@@ -1178,7 +1295,7 @@ def _remake(cid: int) -> str:
         vals = {"status": was, "autoqueue": aq, "output_path": out_path,
                 "sub_anim_v": c.sub_anim_v if result == "ok" or (hook and c.hook_v == -1 and (c.sub_anim_v or 0) >= 0
                                                           and c.sub_anim_v is not None) else -1}
-        if body is not None:  # what apply_short_cover put in front of the clip (or that it failed)
+        if body is not None and not cut:  # what apply_short_cover put in front of the clip (or that it failed)
             vals.update(hook_v=-1 if hook and c.hook_v in (None, -1) else c.hook_v, hook_len=c.hook_len or 0.0)
         s.execute(update(Clip).where(Clip.id == cid, Clip.status == "rendering").values(**vals))
         s.commit()
@@ -1220,20 +1337,60 @@ def _follow(st: dict) -> bool:
                 continue  # still being made (the helper PC may be fetching its video)
             ok = (c.status in WAITING and c.sub_anim_v is not None and c.sub_anim_v >= 0
                   and (c.hook_v is None or c.hook_v >= 0))
+            from .render import lacks_cut
+
+            nocut = {"cut_v": -1} if lacks_cut(c) else {}  # still the old fades: not tried again by itself
             if c.status in WAITING:
                 s.execute(update(Clip).where(Clip.id == c.id).values(autoqueue=info.get("aq")))
+                _tidy(c, info.get("had"))
             elif own and c.status in ("failed", "fetching"):  # never a draft: that is someone else's now (parked, edited)
                 # made again only for the new look, and that failed (source gone, helper never came): the clip keeps
-                # the finished video it had and waits for its upload as before — never left failed
-                s.execute(update(Clip).where(Clip.id == c.id, Clip.status == c.status)
-                          .values(status=info.get("was") or "queued", output_path=info.get("path") or old, error=None,
-                                  autoqueue=info.get("aq"), hook_v=-1, fetch_since=None, publish_at=pub))
+                # the finished video it had and waits for its upload as before — never left failed.
+                # Its publish time is only put back when it has none now: re-spacing may have moved the clip
+                # meanwhile, and the old time would then be another clip's slot. hook_v stays what the old video
+                # really has; only a re-make that was FOR the opening marks it failed (-1: not tried again by itself).
+                vals = dict(status=info.get("was") or "queued", output_path=info.get("path") or old, error=None,
+                            autoqueue=info.get("aq"), fetch_since=None, **nocut)
+                if c.publish_at is None and pub is not None:
+                    vals["publish_at"] = pub
+                if info.get("hook", True):
+                    vals["hook_v"] = -1
+                s.execute(update(Clip).where(Clip.id == c.id, Clip.status == c.status).values(**vals))
             elif not ok:
-                s.execute(update(Clip).where(Clip.id == c.id).values(sub_anim_v=-1, hook_v=-1))
+                s.execute(update(Clip).where(Clip.id == c.id).values(sub_anim_v=-1, hook_v=-1, **nocut))
             s.commit()
         st["pending"].pop(key, None)
+        try:  # the one place on the helper PC is free again for every account
+            from . import tenant as _tn
+
+            me, done = _tn.current(), int(key)
+            _shared(lambda v: v.__setitem__("busy", None) if (v.get("busy") or {}).get("tid") == me
+                    and int((v.get("busy") or {}).get("cid") or 0) == done else None)
+        except Exception:  # noqa: BLE001
+            pass
         _count(st, ok, int(key))
     return busy
+
+
+def _tidy(c, had: dict | None):
+    """A full re-make is in: put the clip's folder back to what it held before (the downloaded section and the clean
+    body.mp4 were only needed to make the new video; production keeps neither for waiting clips). Never my own
+    uploaded file or a reel (they cannot be fetched again), never without the finished video being there."""
+    if not isinstance(had, dict):
+        return
+    try:
+        d, body, out = _files(c)
+        if out is None:
+            return
+        if not had.get("src") and (d / "src").is_dir():
+            for f in (d / "src").iterdir():
+                if f.is_file() and f.name not in ("upload.mp4", "reel.mp4"):
+                    f.unlink(missing_ok=True)
+        if not had.get("body"):
+            (d / "body.mp4").unlink(missing_ok=True)
+            (d / "hook.mp4").unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001  (tidying is an extra: cleanup_disk does it later anyway)
+        log.warning("look re-make: could not tidy the folder of clip %s", getattr(c, "id", "?"))
 
 
 def _count(st: dict, ok: bool, cid):

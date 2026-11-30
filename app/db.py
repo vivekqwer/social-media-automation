@@ -122,6 +122,9 @@ class Project(Base):
     analysis_since = Column(DateTime)
     analysis_lease = Column(DateTime)
     analysis_tries = Column(Integer, default=0)
+    src_views = Column(BigInteger)  # views of the source video when it was read (the popularity floor: app/plan.py);
+    #                                 BIGINT: a hit video has more views than a 32-bit number holds
+    src_published = Column(String(40))  # when the source video went up (ISO time, or yt-dlp's YYYYMMDD)
     created_at = Column(DateTime, default=utcnow)
 
 
@@ -166,6 +169,7 @@ class Clip(Base):
     hook_on = Column(Boolean)  # Shorts: open with the clip's best moment + big words (None/True = on; app/hookopen.py)
     hook_v = Column(Integer)  # what the finished video carries: None = made before it existed, 0 = without, -1 = failed, n = version
     hook_len = Column(Float)  # seconds of that opening in front of the clip in the finished video (0 = none)
+    cut_v = Column(Integer)  # Shorts start/end on a hard cut (render.CUT_VERSION): None = made before, 0 = not a Short, -1 = re-make failed
     reuploaded_as = Column(Integer)  # this video was deleted from YouTube and uploaded again as that clip
     removed_at = Column(DateTime)  # deleted from YouTube and removed from the dashboard by the owner (kept as history)
     live_noted = Column(Boolean)  # the owner was told this video went live

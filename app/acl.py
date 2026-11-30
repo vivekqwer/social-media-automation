@@ -70,6 +70,9 @@ PERMS = [
     ("source.viral", "sources", "Viral picks (5 a day)", True),
     ("ideas.autotune", "sources", "Auto-tune: sources make more of what works (Ideas → What works)", True),
     ("niche.guard", "sources", "One topic per channel: off-topic waiting clips are parked, off-topic videos skipped", True),
+    ("sources.popular", "sources", "Popular videos only: a source video needs enough views or views a day (the floor relaxes by itself)", True),
+    ("plan.view", "sources", "Plan card: how long the channel's line lasts, to the plan's last day (Dashboard)", True),
+    ("plan.autofix", "sources", "Plan fixes a shortfall by itself: up to 2 new sources of the channel's own topic a day (undoable)", True),
 
     ("clips.create", "clips", "Make a clip from a video link", True),
     ("clips.own_video", "clips", "Upload their own video file", True),
@@ -361,6 +364,11 @@ ROUTES = [
     ("POST", "/api/clips/{cid}/hook-title", "titles.hook", None),  # a suggestion only: nothing is saved (clips.edit inside)
     ("GET", "/api/retitle", "titles.retitle", None),
     ("GET", "/api/niche-guard", "niche.guard", None),  # read-only preview of this account's own channels
+    ("GET", "/api/plan", "plan.view", None),  # forecast of the line to the plan's last day (read-only)
+    ("POST", "/api/plan", "plan.view", "Changed the plan (last day / fix by itself)"),  # plan.autofix inside for "auto"
+    ("POST", "/api/plan/undo", "plan.autofix", "Switched off a source the plan had added"),
+    ("POST", "/api/plan/floor", "sources.popular", "Switched “popular videos only” on / off"),
+    ("POST", "/api/admin/plan/floor", SUPER, "Changed the popularity floor for source videos"),
     ("GET", "/api/settings/short-clips", "clips.short", None),
     ("GET", "/api/settings/posts-per-day", SIGNED, None),
     ("POST", "/api/admin/posts-per-day", SUPER, "Changed public posts per day"),

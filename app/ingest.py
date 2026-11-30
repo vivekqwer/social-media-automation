@@ -82,6 +82,8 @@ def _fetch_info_ytdlp(url: str) -> dict:
         "tags": info.get("tags") or [],
         "duration": int(info.get("duration") or 0),
         "heatmap": info.get("heatmap") or [],
+        "src_views": info.get("view_count") if isinstance(info.get("view_count"), int) else None,
+        "src_published": info.get("upload_date") or None,  # YYYYMMDD
     }
 
 

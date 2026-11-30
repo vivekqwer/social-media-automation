@@ -169,6 +169,8 @@ def fit_capacity(s, slot, post_times: str | None = None, tz_offset: int = 0, ski
 
 def _process_video(s, ch: Channel, vid: str, log: list, mode: str | None = None, note: str | None = None) -> bool:
     """Returns True if the video yielded clips. mode/note override the source's (viral picks: per video)."""
+    from . import plan
+
     mode = mode or ch.mode
     info = fetch_info(f"https://www.youtube.com/watch?v={vid}")
     from . import strikes
@@ -183,11 +185,20 @@ def _process_video(s, ch: Channel, vid: str, log: list, mode: str | None = None,
             return False
     elif (mode == "cc" or ch.kind == "topic") and not is_cc(info["license"]):
         log.append(f"skip {vid}: not CC")
+        plan.count("not_cc")
         return False
     from . import niche_guard
 
-    if niche_guard.off_topic_video(s, ch.destination_id, info, mode):  # one topic per channel (switch "niche.guard")
-        log.append(f"skip {vid}: off topic for this channel's niche")
+    off = niche_guard.off_topic_video(s, ch.destination_id, info, mode)  # one topic per channel (switch "niche.guard")
+    if off:
+        blocked = "blocked word" in off
+        log.append(f"skip {vid}: " + ("about a blocked word for this channel" if blocked else "off topic for this channel's niche"))
+        plan.count("blocked_word" if blocked else "off_topic")
+        return False
+    low = plan.floor_check(info, mode, ch.kind)  # only popular videos are cut (switch "sources.popular"; relaxes by itself)
+    if low:
+        log.append(f"skip {vid}: {low}")
+        plan.count("not_popular")
         return False
     p = Project(url=f"https://www.youtube.com/watch?v={vid}", mode=mode,
                 permission_note=note if note is not None else ch.permission_note, channel_ref=ch.id, **info)
@@ -299,6 +310,24 @@ def _make_clips(s, ch: Channel, p: Project, log: list):
         c.publish_at, c.status, c.autoqueue = _next_slot(s, ch.gap_hours, ch.destination_id, ch.post_times, ch.tz_offset or 0), "queued", True
         s.commit()
         log.append(f"queued clip {c.id} for {c.publish_at}")
+    _spread(s, ch.destination_id)  # the clips of this video took slots in a row: never two of them on one day
+
+
+def _spread(s, dest_id):
+    """Clips of one source video are kept off the same day (tuneups.spread_sources: the waiting clips of the channel
+    change places, no slot is added or left empty). Never stops a source by failing."""
+    try:
+        from .tuneups import spread_sources
+
+        s.commit()
+        return spread_sources(dest_id, s=s)
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).exception("same source video apart")
+        try:
+            s.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
 
 
 def run_channel(channel_id: int):
@@ -386,13 +415,24 @@ def run_channel(channel_id: int):
                 ch.last_run = utcnow()
                 s.commit()
                 return
+            from . import plan
+
             seen = set(ch.seen or [])
             # never clip a video twice, whichever source found it first
             used = {v for (v,) in s.query(Project.video_id).filter(Project.video_id.isnot(None))}
             seen |= used
+            early = plan.read_block()
+            if early:  # the day's ceiling of popularity checks is used up: nothing is searched or listed either
+                ch.last_status, ch.last_run = early, utcnow()
+                s.commit()
+                return
+            # videos the popularity floor refused and still holds back (app/plan.py) are not in `seen` — they may come
+            # back when the floor is lower — so every search / list must skip them too, or a topic source would get
+            # the same first results on every run and never move on to the next ones
+            skip = seen | plan.held_ids()
             if topic:  # Creative Commons videos only, found by YouTube search
                 youtube.SEARCH_NOTE.set("")
-                ids = youtube.api_search_cc(search_q, seen, ch.videos_per_run * 3)
+                ids = youtube.api_search_cc(search_q, skip, ch.videos_per_run * 3)
                 if not ids:
                     why = youtube.SEARCH_NOTE.get()
                     log.append(f"search skipped: {why}" if why else "no new Creative Commons videos found for this topic")
@@ -401,17 +441,22 @@ def run_channel(channel_id: int):
                 if ch.pick == "popular":  # most viewed of their recent uploads first (permission sources)
                     from . import creator_discovery
 
-                    ids = creator_discovery.popular_video_ids(ch.resolved_url, seen, ch.videos_per_run * 4,
+                    ids = creator_discovery.popular_video_ids(ch.resolved_url, skip, ch.videos_per_run * 4,
                                                               ch.destination_id)
                 if ids is None:
                     ids = [i for i in list_video_ids(ch.resolved_url, ch.videos_per_run * 4) if i not in seen]
+                ids = plan.not_held(ids)  # (the popularity floor: see above)
                 if not ids:  # the newest videos are all used: go back through the channel's older uploads
-                    ids = [i for i in list_video_ids(ch.resolved_url, OLDER_DEPTH) if i not in seen]
+                    ids = plan.not_held([i for i in list_video_ids(ch.resolved_url, OLDER_DEPTH) if i not in seen])
                     if ids:
                         log.append("nothing new: taking older videos of this channel")
-            made = 0
+            made, refused = 0, 0
             for vid in ids:
                 if made >= ch.videos_per_run:
+                    break
+                stop = plan.read_block(after_refusal=refused > 0)  # the floor's spending is bounded, uploads come first
+                if stop:
+                    log.append(stop)
                     break
                 waiting = s.query(Clip).filter(Clip.destination_id == ch.destination_id,
                                                Clip.status.in_(["queued", "fetching", "rendering"])).count()
@@ -428,6 +473,15 @@ def run_channel(channel_id: int):
                 try:
                     if _process_video(s, ch, vid, log):
                         made += 1
+                    elif log and "not popular enough yet" in log[-1]:
+                        refused += 1
+                        if plan.is_held(vid):  # it could pass a lower floor: not marked as seen, so it may come back
+                            seen.discard(vid)  # (its numbers are remembered: not fetched again until then). One below
+                            ch.seen = list(seen)  # even the lowest floor stays seen for good.
+                            s.commit()
+                        if refused >= plan.MAX_REFUSALS_PER_RUN:
+                            log.append(f"stopped for now: {refused} videos in a row were not popular enough")
+                            break
                     elif not topic and log and strikes.BLOCKED_SKIP in log[-1]:
                         ch.auto = False  # this channel's own videos are all from the struck creator: stop, do not go on
                         log.append("source stopped")
@@ -657,6 +711,9 @@ def unpark_due(force: int | None = None) -> dict:
             s.commit()
             out["started"] += 1
         s.commit()
+        if out["started"]:
+            for dest in {d for (d,) in s.query(Clip.destination_id).filter(Clip.status == "fetching", Clip.publish_at.isnot(None)).distinct()}:
+                _spread(s, dest)  # un-parked clips of one video went into slots in a row
         out["left"] = s.query(Clip).filter(Clip.status == "draft", Clip.error.like(PARKED)).count()
     if force is None and not out["waiting"]:
         set_setting("unpark_day", day)
