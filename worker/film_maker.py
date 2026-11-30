@@ -801,6 +801,174 @@ def gather_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log
     return out
 
 
+# ---------------------------------------------------------------- the finished dish on screen (worker/dish_look.py)
+SCAN_STEP = 2.0  # one frame every 2 s of a whole licensed video
+RUN_CAP = 16.0  # seconds taken from one stretch of the dish at most (more stretches = more variety)
+
+
+def _rgb_frames(path: pathlib.Path, ffmpeg: str, step: float, box: str = ""):
+    """Small RGB frames (72x128) every step seconds, black bars cropped: what dish_look scores."""
+    import numpy as np
+
+    r = subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-vf", f"{box}fps=1/{step},scale=72:128", "-f", "rawvideo",
+                        "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=1800, **HIDE)
+    a = np.frombuffer(r.stdout, np.uint8)
+    n = a.size // (128 * 72 * 3)
+    return a[: n * 128 * 72 * 3].reshape(n, 128, 72, 3)
+
+
+def dish_refs(dish: str, proj: pathlib.Path, log, n: int = 6) -> tuple[list[dict], dict | None]:
+    """Up to n free-licence Commons photos whose TITLE names the dish (nearly always the finished dish): the reference
+    look for dish_look, and the best one can open the film when no footage shows the dish. Best match first."""
+    import numpy as np
+    from PIL import Image
+
+    import dish_look as dl
+    from app import film_plan as fp
+
+    if not dish:
+        return [], None
+    must = [dish.split()[0]] + [k for k, v in fp.HI_DISH.items() if v == dish]
+    rdir = proj / "assets" / "dishref"
+    rdir.mkdir(parents=True, exist_ok=True)
+    refs, seen = [], set()
+    for q in (dish, f"{dish} food"):
+        if len(refs) >= n:
+            break
+        try:
+            pool = search_commons(q)
+        except Exception as e:  # noqa: BLE001
+            log(f"film: Commons search '{q}' failed ({str(e)[:80]})")
+            continue
+        for d in pool:
+            t = d.get("title") or ""
+            if len(refs) >= n or t in seen or not any(m.lower() in t.lower() for m in must):
+                continue
+            seen.add(t)
+            f = rdir / f"D{len(refs)}.jpg"
+            try:
+                _download(d["thumb"] or d["url"], f)
+            except Exception:  # noqa: BLE001
+                continue
+            refs.append({"id": f"D{len(refs)}", "kind": "photo", "look": "dish", "path": str(f), "file": f.name,
+                         "what": t[5:].rsplit(".", 1)[0][:80], "credit": (d.get("credit") or "unknown author")[:160],
+                         "license": d.get("license") or "", "license_url": d.get("license_url") or "", "source": d.get("source") or ""})
+    arrays = []
+    for r in refs:
+        try:
+            arrays.append(np.asarray(Image.open(r["path"]).convert("RGB").resize((96, 96))))
+        except Exception:  # noqa: BLE001
+            arrays.append(None)
+    prof = dl.profile([a for a in arrays if a is not None])
+    for r, a in zip(refs, arrays):
+        r["score"] = dl.score(a, prof) if a is not None else 0.0
+    refs = sorted([r for r, a in zip(refs, arrays) if a is not None], key=lambda r: -r["score"])
+    return refs, prof
+
+
+def download_scan(video_id: str, out_dir: pathlib.Path) -> pathlib.Path:
+    """The whole video at the smallest size (144p, ~20 MB for 27 min, no sound): only to look through it."""
+    import yt_dlp
+
+    from app.ingest import _opts
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    have = list(out_dir.glob(f"scan_{video_id}.*"))
+    if have:
+        return have[0]
+    with yt_dlp.YoutubeDL(_opts({"format": "160/worstvideo[height<=360]/worst", "outtmpl": str(out_dir / f"scan_{video_id}.%(ext)s"),
+                                 "max_filesize": 150 * 1024 * 1024})) as y:
+        info = y.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+    return pathlib.Path(info["requested_downloads"][0]["filepath"])
+
+
+def scan_runs(path: pathlib.Path, ffmpeg: str, prof: dict | None, step: float = SCAN_STEP) -> list[dict]:
+    """The stretches of a video that show the finished dish (dish_look.runs: best first)."""
+    import dish_look as dl
+
+    if not prof:
+        return []
+    fr = _rgb_frames(path, ffmpeg, step, picture_box(path, ffmpeg, _duration(path, ffmpeg)))
+    return dl.runs([dl.score(f, prof) for f in fr], step)
+
+
+def est_seconds(script: dict) -> float:
+    """The film's length before the voice exists (the story card's estimate)."""
+    lines = script.get("lines") or []
+    words = sum(len(str(x.get("text", "")).split()) for x in lines)
+    return round(words / 2.5 + 0.32 * len(lines) + 2.7, 1)
+
+
+def scout_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log, prog, est_total: float) -> dict:
+    """Find footage that SHOWS the finished dish before anything else is made: the reference photos, the whole of the
+    channel's own licensed videos about the dish looked through (a frame every 2 s), the best stretches downloaded at
+    full size; the clip windows and Commons videos as before, their dish stretches split out. -> {"sources" (videos,
+    look "dish"/"other"), "hook" (the best dish photo), "dish_s", "check" (film_plan.dish_enough + "note"), "dish"}."""
+    from app import film_plan as fp
+    from app.ingest import download_section
+
+    dish = fp.dish_of(script.get("topic") or job.get("topic", "")) or job.get("dish") or ""
+    prog("looking for footage of the finished dish")
+    refs, prof = dish_refs(dish, proj, log)
+    fdir = proj / "footage"
+    found = []
+    for ref in [x for x in job.get("footage") or [] if x.get("scan")][:2]:
+        prog(f"looking through {str(ref.get('what') or ref['video_id'])[:40]} for the dish")
+        try:
+            rr = scan_runs(download_scan(ref["video_id"], fdir / "scan"), ffmpeg, prof)
+            found += [{**r, "ref": ref} for r in rr]
+            log(f"film: {ref['video_id']}: {len(rr)} stretches show the dish ({sum(r['end'] - r['start'] for r in rr):.0f} s)")
+        except Exception as e:  # noqa: BLE001
+            log(f"film: {ref.get('video_id')} not looked through ({str(e)[:100]})")
+    found.sort(key=lambda r: -((r["end"] - r["start"]) * r["score"]))
+    chosen, tot = [], 0.0
+    for r in found:
+        if tot >= max(12.0, est_total) or len(chosen) >= 6:
+            break
+        a = r["start"] + 0.5
+        b = min(r["end"] - 0.5, a + RUN_CAP)
+        if b - a >= 3.0:
+            chosen.append((r, a, b))
+            tot += b - a
+    sources, dish_s = [], 0.0
+    for i, (r, a, b) in enumerate(chosen):
+        prog(f"downloading the dish footage {i + 1} of {len(chosen)}")
+        ref = r["ref"]
+        try:
+            p = download_section(ref["video_id"], a, b, fdir / f"dish{i}")
+            d = _duration(p, ffmpeg)
+        except Exception as e:  # noqa: BLE001
+            log(f"film: dish footage {ref['video_id']} {a:.0f}-{b:.0f} s not downloaded ({str(e)[:100]})")
+            continue
+        if d >= 2.0:
+            sources.append({"id": f"dish{i}", "kind": "video", "look": "dish", "score": r["score"], "path": str(p),
+                            "dur": max(0.0, d - 0.6), "skip": 0.3, "box": picture_box(p, ffmpeg, d), "dish_match": True,
+                            "own_clip": True, "credit": ref.get("credit", ""), "license": ref.get("license", ""),
+                            "source": ref.get("source", ""), "what": ref.get("what", ""), "at": [round(a, 1), round(b, 1)]})
+            dish_s += max(0.0, d - 0.6)
+    other = gather_footage(script, {**job, "footage": [x for x in job.get("footage") or [] if not x.get("scan")]}, proj, ffmpeg, log, prog)
+    for src in other:
+        src["look"] = "other"
+        if not (prof and src.get("dish_match")):
+            continue  # another dish's video: golden pakoras must never pass for samosas
+        try:
+            rr = scan_runs(pathlib.Path(src["path"]), ffmpeg, prof, step=1.0)
+        except Exception:  # noqa: BLE001
+            rr = []
+        for k, r in enumerate(rr[:3]):
+            dur = r["end"] - r["start"] - 0.5
+            if dur >= 2.0:
+                sources.append({**src, "id": f"{src['id']}d{k}", "look": "dish", "score": r["score"], "dur": round(dur, 2),
+                                "skip": float(src.get("skip") or 0) + r["start"] + 0.25})
+                dish_s += dur
+    sources += other
+    check = fp.dish_enough(dish_s, est_total, hook_photo=bool(refs))
+    check["note"] = "" if check["ok"] else fp.no_footage_note(dish, check)
+    log(f"film: the finished {dish or 'dish'}: {dish_s:.0f} s of footage, {len(refs)} reference photos -> "
+        + ("enough" if check["ok"] else check["note"]))
+    return {"sources": sources, "hook": refs[:1], "refs": refs, "dish_s": round(dish_s, 1), "check": check, "dish": dish}
+
+
 def _download_big(url: str, dest: pathlib.Path):
     import httpx
     from urllib.parse import urlparse
@@ -838,6 +1006,11 @@ def build_base(shots: list[dict], sources: dict, size: str, proj: pathlib.Path, 
         if src is None or src["kind"] == "none":
             cmd = [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c=0x1a1410:s={W}x{H}:r=30", "-t", f"{d:.3f}"]
             vf = "format=yuv420p"
+        elif src["kind"] == "photo" and sh.get("push"):  # the finished dish opens the film: a slow push-in, dish large
+            nf = max(1, int(round(d * 30)))
+            cmd = [ffmpeg, "-y", "-v", "error", "-loop", "1", "-framerate", "30", "-t", f"{d:.3f}", "-i", src["path"]]
+            vf = (f"scale={W * 2}:{H * 2}:force_original_aspect_ratio=increase,crop={W * 2}:{H * 2},"
+                  f"zoompan=z='1.04+0.12*on/{nf}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps=30")
         elif src["kind"] == "photo":
             cmd = [ffmpeg, "-y", "-v", "error", "-loop", "1", "-t", f"{d:.3f}", "-i", src["path"]]
             vf = f"scale={int(W * 1.12)}:{int(H * 1.12)}:force_original_aspect_ratio=increase,crop={W}:{H}:{pan}:y='(ih-oh)/2'"
@@ -860,9 +1033,11 @@ def build_base(shots: list[dict], sources: dict, size: str, proj: pathlib.Path, 
     return base
 
 
-def thumb_candidates(shots: list[dict], sources: dict, proj: pathlib.Path, ffmpeg: str, n: int = 3) -> list[dict]:
-    """Up to three sharp, colourful frames of real food (full resolution, from the footage itself, never a title card;
-    photos only when the footage has fewer): the thumbnail's picture choices."""
+def thumb_candidates(shots: list[dict], sources: dict, proj: pathlib.Path, ffmpeg: str, n: int = 3,
+                     dish_photos: list | None = None) -> list[dict]:
+    """Up to three sharp, colourful frames that SHOW THE FINISHED DISH (shots marked look "dish": full resolution, from
+    the footage itself, never a title card or a preparation shot); the dish's own photos when the footage has fewer.
+    The thumbnail's picture choices (none at all rather than flour)."""
     import numpy as np
     from PIL import Image, ImageFilter
 
@@ -871,7 +1046,7 @@ def thumb_candidates(shots: list[dict], sources: dict, proj: pathlib.Path, ffmpe
     scored, seen = [], set()
     for k, sh in enumerate(shots):
         src = sources.get(sh["src"])
-        if src is None or src["kind"] == "none" or (src["id"], int(sh["start"] // 4)) in seen:
+        if src is None or src["kind"] == "none" or (src["id"], int(sh["start"] // 4)) in seen or sh.get("look", "dish") != "dish":
             continue
         seen.add((src["id"], int(sh["start"] // 4)))
         p = tdir / f"cand{k:03d}.jpg"
@@ -888,6 +1063,15 @@ def thumb_candidates(shots: list[dict], sources: dict, proj: pathlib.Path, ffmpe
         sharp = float(np.asarray(Image.fromarray(g.astype(np.uint8)).filter(ImageFilter.FIND_EDGES), np.float32).var())
         score = sharp * (1.0 + _colourful(p) / 60.0) * (1.4 if src["kind"] == "video" else 1.0) * (1.2 if src.get("dish_match") else 1.0)
         scored.append((score, src["id"], p, src))
+    for k, ph in enumerate(dish_photos or []):  # the dish's photos only fill up (a real frame first)
+        if ph["id"] in {x[1] for x in scored}:
+            continue
+        p = tdir / f"dishref{k}.jpg"
+        try:
+            Image.open(ph["path"]).convert("RGB").save(p, quality=92)
+        except Exception:  # noqa: BLE001
+            continue
+        scored.append((-1.0 - k, ph["id"], p, ph))
     scored.sort(key=lambda x: -x[0])
     out, used = [], set()
     for score, sid, p, src in scored:
@@ -898,7 +1082,7 @@ def thumb_candidates(shots: list[dict], sources: dict, proj: pathlib.Path, ffmpe
         im = Image.open(p).convert("RGB")
         im.thumbnail((1920, 1920))
         im.save(q, quality=90)
-        out.append({"file": q, "source": src.get("source", ""), "credit": src.get("credit", ""), "kind": src["kind"]})
+        out.append({"file": q, "id": sid, "source": src.get("source", ""), "credit": src.get("credit", ""), "kind": src["kind"]})
         if len(out) >= n:
             break
     return out
@@ -939,22 +1123,42 @@ def make_footage(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, pr
         if all(r["ok"] for r in watch):
             break
         log("film: watch check: " + "; ".join(r["rule"] for r in watch if not r["ok"]) + (" - new script" if not owner else ""))
+    # the dish first: footage that shows the finished dish is found BEFORE the voice (an owner's voice costs an hour)
+    t = time.time()
+    scout = scout_footage(script, job, proj, ffmpeg, log, prog, est_seconds(script))
+    times["footage_s"] = round(time.time() - t, 1)
+    if not scout["check"]["ok"] and not job.get("dish_ok"):
+        raise RuntimeError(scout["check"]["note"])  # never a film of something else (the card suggests the next topic)
     prog("making the voice")
     t = time.time()
     timing = make_voice(script, voice, proj, ffmpeg, log)
     times["voice_s"] = round(time.time() - t, 1)
     t = time.time()
-    sources_l = gather_footage(script, job, proj, ffmpeg, log, prog)
+    sources_l = scout["sources"]
     prog("finding photos for the gaps")
     photos, has_map = gather_photos(script, proj, {**job, "frames": []}, job.get("_server", ""), headers, log)
     photo_src = [{"id": p["id"], "kind": "photo", "path": str(proj / "assets" / "photos" / p["file"]), "dur": 999, **p}
                  for p in photos if p["id"] != "MAP"]
-    times["footage_s"] = round(time.time() - t, 1)
+    photo_src += [{**h, "dur": 999} for h in scout["hook"]]  # the finished dish's photo: only ever the opening shot
+    times["photos_s"] = round(time.time() - t, 1)
     shots = fp.assign_footage(timing, sources_l + photo_src, max_shot=2.6)
     sources = {s["id"]: s for s in sources_l + photo_src}
+    total = timing["total_duration"]
+    share = fp.dish_share(shots)
+    first = shots[0]["look"] if shots else "other"
+    dish_info = {"ok": share >= fp.DISH_FLOOR and first == "dish", "share": share, "have": round(share * total, 1),
+                 "need": round(fp.DISH_FLOOR * total, 1), "dish_s": scout["dish_s"],
+                 "first": ("video" if shots[0]["kind"] == "video" else "photo") if first == "dish" else None}
+    if not dish_info["ok"] and not job.get("dish_ok"):
+        raise RuntimeError(fp.no_footage_note(scout["dish"], dish_info))
     plan = fp.footage_plan(script, timing, fmt, has_map=has_map)
     cuts = [sum(x["dur"] for x in shots[:i]) for i in range(1, len(shots))] + [it["t_in"] for it in plan["items"]]
     watch = fp.watch_check(script, timing, cuts, fade_out=0.0)
+    watch.append({"rule": "the finished dish opens the film", "ok": first == "dish",
+                  "why": {"video": "footage of the dish", "photo": "a photo of the dish, pushing in"}.get(dish_info["first"] or "",
+                                                                                                         "no shot of the dish first")})
+    watch.append({"rule": f"the dish is on screen at least {int(fp.DISH_FLOOR * 100)}% of the film", "ok": share >= fp.DISH_FLOOR,
+                  "why": f"{share * 100:.0f}% ({dish_info['have']:.0f} s of {total:.0f} s)"})
     (proj / "overlay.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     t = time.time()
     base = build_base(shots, sources, rsize, proj, ffmpeg, prog)
@@ -985,12 +1189,13 @@ def make_footage(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, pr
     watch.append({"rule": "the first second moves", "ok": change is None or change >= 4.0, "why": f"change {change or 0:.1f}"})
     if black and black > 0.5:
         raise RuntimeError("the finished film is mostly black")
-    thumbs = thumb_candidates(shots, sources, proj, ffmpeg)
-    used = []
-    for sid in dict.fromkeys(s["src"] for s in shots):
-        s = sources.get(sid)
-        if s is None:
-            continue
+    thumbs = thumb_candidates(shots, sources, proj, ffmpeg, dish_photos=scout["refs"][:3])
+    used, credited = [], set()
+    for sid in list(dict.fromkeys(s["src"] for s in shots)) + [t.get("id") for t in thumbs if t.get("kind") == "photo"]:
+        s = sources.get(sid) or next((r for r in scout["refs"] if r["id"] == sid), None)
+        if s is None or (s.get("credit", ""), s.get("source", "")) in credited:
+            continue  # one credit line per source (the dish stretches of one video share its credit)
+        credited.add((s.get("credit", ""), s.get("source", "")))
         used.append({"id": sid, "what": s.get("what") or s.get("title", ""), "credit": s.get("credit", ""), "license": s.get("license", ""),
                      "license_url": s.get("license_url", ""), "source": s.get("source", ""), "own_clip": bool(s.get("own_clip")),
                      "kind": s["kind"]})
@@ -1006,13 +1211,14 @@ def make_footage(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, pr
             "photos": used, "credits_md": fp.credits_md(used, voice), "voice": voice, "render_s": times.get("render_s"),
             "total_s": round(time.time() - t_start, 1), "times": times, "watch": watch, "style": "footage",
             "structure": script.get("structure"), "story": story["story"], "size": size, "render_size": rsize,
-            "footage_s": {k: round(v, 1) for k, v in secs.items()}, "shots": len(shots)}
+            "footage_s": {k: round(v, 1) for k, v in secs.items()}, "shots": len(shots), "dish": dish_info,
+            "shot_list": [{k: x.get(k) for k in ("src", "dur", "look", "kind", "push")} for x in shots]}
     log(f"film: made in {meta['total_s']:.0f}s ({times}); footage own {secs['own']:.0f}s, Commons {secs['commons']:.0f}s, "
-        f"photos {secs['photo']:.0f}s")
+        f"photos {secs['photo']:.0f}s; the dish on screen {share * 100:.0f}%, opening: {dish_info['first']}")
     return {"video": out, "meta": meta, "project": proj, "thumbs": thumbs}
 
 
-def write_story(job: dict, work: pathlib.Path, llm: tuple, log, prog=None) -> dict:
+def write_story(job: dict, work: pathlib.Path, llm: tuple, log, prog=None, ffmpeg: str | None = None) -> dict:
     """The story stage: the script, up to 3 free photo choices per line (small previews), a voice sample of the first
     lines. Returns {"meta", "pics": {name: bytes}}."""
     from app import film_plan as fp
@@ -1067,6 +1273,15 @@ def write_story(job: dict, work: pathlib.Path, llm: tuple, log, prog=None) -> di
             used.add(row[pick]["title"])
         cands.append(row)
         choice.append(pick)
+    dish_look = None
+    if ffmpeg and job.get("style", "footage") == "footage":  # what the footage shows of the finished dish: in the review
+        try:
+            sc = scout_footage(script, job, work / "scout", ffmpeg, log, prog, est_seconds(script))
+            dish_look = {**sc["check"], "dish_s": sc["dish_s"]}
+        except Exception as e:  # noqa: BLE001
+            log(f"film: the footage was not looked through ({str(e)[:100]})")
+        finally:
+            shutil.rmtree(work / "scout", ignore_errors=True)
     prog("making a voice sample")
     try:
         sample = " ".join(x["text"] for x in script["lines"][:2])
@@ -1074,7 +1289,8 @@ def write_story(job: dict, work: pathlib.Path, llm: tuple, log, prog=None) -> di
         pics["voice.mp3"] = (work / "voice.mp3").read_bytes()
     except Exception as e:  # noqa: BLE001
         log(f"film: voice sample skipped ({str(e)[:80]})")
-    return {"meta": {"script": script, "candidates": cands, "choice": choice, "watch": fp.watch_check(script)}, "pics": pics}
+    return {"meta": {"script": script, "candidates": cands, "choice": choice, "watch": fp.watch_check(script),
+                     "dish_look": dish_look}, "pics": pics}
 
 
 def run(job: dict, server: str, headers: dict, ffmpeg: str, llm: tuple, data_dir: pathlib.Path, log, post, tell_failed):
@@ -1097,7 +1313,7 @@ def run(job: dict, server: str, headers: dict, ffmpeg: str, llm: tuple, data_dir
             raise RuntimeError(why[2:])
         if job.get("stage") == "story":
             log(f"film {cid}: writing the story of “{job.get('topic')}”")
-            res = write_story({**job, "_server": server, "_headers": headers}, work, llm, log, prog)
+            res = write_story({**job, "_server": server, "_headers": headers}, work, llm, log, prog, ffmpeg=ffmpeg)
             files = [("pics", (name, data, "audio/mpeg" if name.endswith(".mp3") else "image/jpeg")) for name, data in res["pics"].items()]
             for i in range(3):
                 try:

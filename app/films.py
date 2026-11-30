@@ -73,7 +73,8 @@ OPEN = STORY + ("review",) + WAITING  # not made yet
 STAGES = {"story_wanted": "waiting for the helper PC to write the story", "story_making": "writing the story",
           "review": "story ready — check it and press Make video", "wanted": "waiting for the helper PC",
           "making": "being made on the helper PC", "made": "made", "approve": "made — watch it, then Upload or Discard",
-          "failed": "failed", "cancelled": "cancelled", "discarded": "discarded"}
+          "failed": "failed", "cancelled": "cancelled", "discarded": "discarded",
+          "no_footage": "not made: not enough footage of the dish"}
 _lock = threading.RLock()
 
 
@@ -409,6 +410,14 @@ def _footage_for(s, dest_id: int, dish: str, limit: int = 6) -> list[dict]:
     rows.sort(key=lambda cp: 0 if match(cp[1]) else 1)
     per_video: dict = {}
     matched = sum(1 for _c, p in rows if match(p))
+    scans: dict = {}  # the whole of each licensed video about the dish (CC BY / permission cover all of it): the helper
+    for c, p in rows:  # looks through it for the stretches that show the finished dish (worker/dish_look.py)
+        if match(p) and p.video_id not in scans and len(scans) < 3 and _licensed(p) and 0 < int(p.duration or 0) <= 3600:
+            link = f"https://youtu.be/{p.video_id}"
+            scans[p.video_id] = {"clip": c.id, "video_id": p.video_id, "scan": True, "duration": int(p.duration),
+                                 "start": 0.0, "end": float(p.duration), "what": (p.title or "")[:80],
+                                 "credit": f"{p.channel or 'the creator'} ({link})", "license": LICENSE_LINE.get(p.mode, "")[:160],
+                                 "source": link, "dish_match": True}
     for c, p in rows:
         if len(out) >= limit:
             break
@@ -423,7 +432,7 @@ def _footage_for(s, dest_id: int, dish: str, limit: int = 6) -> list[dict]:
                     "end": round(min(float(c.end), float(c.start) + 30), 2), "what": (p.title or "")[:80],
                     "credit": f"{p.channel or 'the creator'} ({link})", "license": LICENSE_LINE.get(p.mode, "")[:160],
                     "source": link, "dish_match": match(p)})
-    return out
+    return list(scans.values()) + out
 
 
 def plan(fmt: str, target: datetime | None, by: str = "timed", cfg: dict | None = None, topic_text: str = "",
@@ -692,7 +701,8 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
                    "dish": f.get("dish"), "format": f["format"], "lang": f["lang"], "voice": voice,
                    "style": f.get("style", "footage"), "footage": f.get("footage") or [],
                    "structure": f.get("structure"), "last_structure": f.get("last_structure"), "frames": frames,
-                   "prefer_seed": not f.get("ask")}  # unchecked films use the hand-checked story of a seeded topic
+                   "prefer_seed": not f.get("ask"),  # unchecked films use the hand-checked story of a seeded topic
+                   "dish_ok": bool(f.get("dish_ok"))}  # the owner saw "not enough footage" in the review and made it anyway
             d = f.get("draft") or {}
             if not story and d.get("script"):  # the owner's checked story and photo picks
                 cands = d.get("candidates") or []
@@ -712,6 +722,15 @@ def failed(cid: int, error: str) -> dict:
         f = dict(c.kw["film"])
         if f.get("state") not in ("making", "story_making"):
             return {"ok": True, "ignored": True}
+        if (error or "").startswith(fp.NO_FOOTAGE):  # the sources do not show the dish: never a film of something else
+            nt = pick_topic(utcnow(), avoid={f.get("topic") or ""})
+            note = (error or "")[:300].rstrip(".") + "." + (f" Next topic: {nt['topic']} (Make one now, or add it to the queue)." if nt else "")
+            f.update(lease=None, error=note, next_topic=nt["topic"] if nt else None,
+                     progress={"stage": "not made: not enough footage", "pct": None, "at": _iso(utcnow())})
+            c.kw = {**c.kw, "film": f}
+            lose_day(s, c, note, "no_footage")
+            s.commit()
+            return {"ok": True, "no_footage": True}
         f.update(state="story_wanted" if f["state"] == "story_making" else "wanted", lease=None, error=(error or "")[:300],
                  progress={"stage": "failed, trying again: " + (error or "")[:120], "pct": None, "at": _iso(utcnow())})
         c.kw = {**c.kw, "film": f}
@@ -809,13 +828,23 @@ def deliver_story(cid: int, meta_raw: str, files: dict) -> dict:
         words = sum(len(str(x.get("text", "")).split()) for x in lines)
         draft = {"script": {**script, "lines": lines}, "candidates": clean_c, "choice": choice,
                  "est": round(words / 2.5 + 0.32 * len(lines) + 2.7, 1), "voice_ok": (sd / "voice.mp3").exists(),
-                 "at": _iso(utcnow()), "watch": fp.watch_check({**script, "lines": lines})}
+                 "at": _iso(utcnow()), "watch": fp.watch_check({**script, "lines": lines}),
+                 "dish": _dish_view(meta.get("dish_look"))}
         f.update(draft=draft, lease=None, state="review" if f.get("ask") else "wanted", tries=0,
                  progress={"stage": "story ready" if f.get("ask") else "story ready, making the video", "pct": None,
                            "at": _iso(utcnow())})
         c.kw = {**c.kw, "film": f}
         s.commit()
         return {"ok": True, "state": f["state"]}
+
+
+def _dish_view(v) -> dict | None:
+    """What the helper found of the finished dish (story stage) or showed of it (made film), cleaned for the card."""
+    if not isinstance(v, dict):
+        return None
+    num = lambda k: round(float(v.get(k) or 0), 3) if isinstance(v.get(k), (int, float)) else None  # noqa: E731
+    return {"ok": bool(v.get("ok")), "have": num("have"), "need": num("need"), "share": num("share"),
+            "first": str(v.get("first") or "")[:10] or None, "note": str(v.get("note") or "")[:300]}
 
 
 def save_draft(cid: int, lines: list | None, choice: list | None, action: str, voice: str | None = None) -> dict:
@@ -862,6 +891,7 @@ def save_draft(cid: int, lines: list | None, choice: list | None, action: str, v
             else:
                 raise ValueError("That voice is not available here.")
         if action == "make":
+            f["dish_ok"] = True  # the owner saw what the footage shows (and any "not enough footage") and chose to make it
             f.update(state="wanted", tries=0, lease=None, progress={"stage": "waiting for the helper PC", "pct": None, "at": _iso(utcnow())})
         elif action == "rewrite":
             f.update(state="story_wanted", tries=0, lease=None, draft=None,
@@ -1107,7 +1137,7 @@ def deliver(cid: int, file, meta_raw: str, thumbs: list | None = None) -> dict:
                  source=script.get("source"), size=meta.get("size"), watch=watch,
                  footage_s=meta.get("footage_s") if isinstance(meta.get("footage_s"), dict) else None,
                  times=meta.get("times") if isinstance(meta.get("times"), dict) else None, shots=meta.get("shots"),
-                 thumb_n=n_thumbs, thumb_pick=0, thumb_words=thumb_words_default(script, lang), kw_done=False,
+                 dish=_dish_view(meta.get("dish")), thumb_n=n_thumbs, thumb_pick=0, thumb_words=thumb_words_default(script, lang), kw_done=False,
                  thumb_credits=[{k: str(x.get(k) or "")[:300] for k in ("source", "credit", "kind")}
                                 for x in (meta.get("thumbs") or [])[:3] if isinstance(x, dict)])
         c.kw = {**c.kw, "film": f}
@@ -1378,7 +1408,8 @@ def status() -> dict:
                                  "review": f.get("state") == "review", "approve": f.get("state") == "approve",
                                  "watch": f.get("watch") or [], "footage_s": f.get("footage_s"), "times": f.get("times"),
                                  "phrases": [i.get("k") for i in (c.kw.get("items") or [])[:8] if isinstance(i, dict)],
-                                 "lead": c.kw.get("lead"), "voice": f.get("voice"),
+                                 "lead": c.kw.get("lead"), "voice": f.get("voice"), "dish": f.get("dish"),
+                                 "next_topic": f.get("next_topic") if f.get("state") == "no_footage" else None,
                                  "thumb": thumb_view(c) if f.get("thumb_n") else None})
     return out
 
@@ -1431,7 +1462,9 @@ def draft_view(cid: int) -> dict:
             "structure": (fp.STRUCTURES.get(sc.get("structure") or "") or {}).get("name", ""), "source": sc.get("source"),
             "est": d.get("est"), "voice_url": f"/api/films/{cid}/voice" if (sd / "voice.mp3").exists() else None,
             "voices": (["omni:" + v for v in omni_voices()] if (f.get("lang") == "hi") else []),
-            "lines": rows, "ask": bool(f.get("ask")), "watch": d.get("watch") or fp.watch_check(sc) if sc.get("lines") else []}
+            "lines": rows, "ask": bool(f.get("ask")), "dish": d.get("dish"), "dish_name": f.get("dish") or "",
+            "next_topic": ((pick_topic(utcnow(), avoid={f.get("topic") or ""}) or {}).get("topic")
+                           if (d.get("dish") or {}).get("ok") is False else None), "watch": d.get("watch") or fp.watch_check(sc) if sc.get("lines") else []}
 
 
 def story(cid: int, prompts: bool) -> dict:

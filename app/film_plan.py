@@ -961,10 +961,45 @@ def footage_plan(script: dict, timing: dict, fmt: str, has_map: bool = False) ->
             "final_hold": [round(segs[n]["end"], 3), total]}
 
 
+# ---------------------------------------------------------------- the dish on screen
+DISH_FLOOR = 0.4  # at least 40% of a film's running time shows the finished dish (real footage; the hook photo counts)
+HOOK_PHOTO_S = 2.6  # the longest first shot: what a dish photo with a push-in can give when no dish footage exists
+
+
+def dish_enough(dish_video_s: float, est_total: float, hook_photo: bool) -> dict:
+    """Before anything is made: can the sources show the finished dish for DISH_FLOOR of the film? dish_video_s =
+    seconds of footage judged to show it (worker/dish_look.py), est_total = the film's estimated length, hook_photo = a
+    free photo of the finished dish exists for the first shot. -> {"ok", "have", "need", "first"}."""
+    need = round(DISH_FLOOR * max(1.0, est_total), 1)
+    first = "video" if dish_video_s >= 2.0 else "photo" if hook_photo else None
+    have = dish_video_s + (HOOK_PHOTO_S if first == "photo" else 0.0)
+    return {"ok": bool(first) and have >= need, "have": round(have, 1), "need": need, "first": first}
+
+
+def no_footage_note(dish: str, chk: dict, next_topic: str | None = None) -> str:
+    """The card's words when a film is not made for want of footage of its dish (the helper's error text too)."""
+    what = dish or "this dish"
+    out = (f"Not enough footage of {what}: {chk.get('have', 0):.0f} s of the finished dish found, {chk.get('need', 0):.0f} s needed"
+           + ("" if chk.get("first") else " (nothing to open the film with)") + ".")
+    return out + (f" Next topic: {next_topic}." if next_topic else "")
+
+
+NO_FOOTAGE = "Not enough footage of"
+
+
+def dish_share(shots: list[dict]) -> float:
+    """Share of the film's running time that shows the finished dish (shots marked look "dish")."""
+    tot = sum(float(s.get("dur") or 0) for s in shots)
+    return round(sum(float(s.get("dur") or 0) for s in shots if s.get("look") == "dish") / tot, 3) if tot > 0 else 0.0
+
+
 def assign_footage(timing: dict, sources: list[dict], min_seg: float = 1.2, max_shot: float = 0.0) -> list[dict]:
-    """Which footage plays under each line: sources = [{"id", "dur", "dish_match", "kind": "video"|"photo"}]. Videos
-    first (the dish's own footage first; the hook gets the best one), each source used from where it was left so the same
-    frames never repeat; photos only for what the videos cannot cover. -> [{"line", "src", "start", "dur", "kind"}]."""
+    """Which footage plays under each line: sources = [{"id", "dur", "dish_match", "kind": "video"|"photo", "look"}].
+    Without "look" (older helpers): videos first (the dish's own footage first), photos for what they cannot cover.
+    With "look" ("dish" = the finished dish is on screen, else "other"): the FIRST shot shows the finished dish (dish
+    footage, else a dish photo with a slow push-in, never a preparation shot), then dish and other footage take turns
+    (the last shot shows the dish again), photos only for gaps; dish photos only ever open the film.
+    -> [{"line", "src", "start", "dur", "kind", "loop", "look", "push"}]."""
     segs = timing["segments"]
     n = len(segs)
     spans = []
@@ -978,36 +1013,59 @@ def assign_footage(timing: dict, sources: list[dict], min_seg: float = 1.2, max_
             k = max(1, math.ceil(d / max_shot - 1e-6))
             split += [(line, round(a + d * j / k, 3), round(d / k, 3)) for j in range(k)]
         spans = split
+    looked = any("look" in x for x in sources)
     vids = sorted([x for x in sources if x.get("kind") == "video" and (x.get("dur") or 0) >= min_seg],
-                  key=lambda x: (not x.get("dish_match"), -float(x.get("dur") or 0)))
-    photos = [x for x in sources if x.get("kind") == "photo"]
+                  key=lambda x: (not x.get("dish_match"), -float(x.get("score") or 0), -float(x.get("dur") or 0)))
+    if looked:
+        pools = {"dish": [x for x in vids if x.get("look") == "dish"], "other": [x for x in vids if x.get("look") != "dish"]}
+    else:
+        pools = {"dish": vids, "other": []}
+    photos = [x for x in sources if x.get("kind") == "photo" and not (looked and x.get("look") == "dish")]
+    dish_photos = [x for x in sources if looked and x.get("kind") == "photo" and x.get("look") == "dish"]
     left = {x["id"]: float(x["dur"]) for x in vids}
     used_at = {x["id"]: 0.0 for x in vids}
     out, last, pi = [], None, 0
-    for line, a, d in spans:
-        pick = None
-        for x in vids:  # the next video with enough left, never the same one twice running when another fits
+
+    def take(pool, d):
+        for x in pool:  # the next video with enough left, never the same one twice running when another fits
             if left[x["id"]] >= d and x["id"] != last:
-                pick = x
-                break
+                return x
+        x = next((x for x in pool if left[x["id"]] >= d), None)
+        return x or next((x for x in pool if left[x["id"]] >= max(min_seg, d * 0.6) and x["id"] != last), None)
+
+    for j, (line, a, d) in enumerate(spans):
+        want = ("dish", "other") if (not looked or j == 0 or j == len(spans) - 1 or j % 2 == 0) else ("other", "dish")
+        pick = None
+        if j == 0 and looked:
+            pick = take(pools["dish"], d)
+            if pick is None and dish_photos:  # no footage of the finished dish: its photo opens the film, slowly pushing in
+                ph = dish_photos[0]
+                out.append({"line": line, "src": ph["id"], "start": 0.0, "dur": round(d, 3), "kind": "photo", "loop": False,
+                            "look": "dish", "push": True})
+                last = ph["id"]
+                continue
         if pick is None:
-            pick = next((x for x in vids if left[x["id"]] >= d), None)
-        if pick is None:
-            pick = next((x for x in vids if left[x["id"]] >= max(min_seg, d * 0.6) and x["id"] != last), None)
+            for w in want:
+                pick = take(pools[w], d)
+                if pick is not None:
+                    break
         if pick is not None:
-            take = min(d, left[pick["id"]])
+            got = min(d, left[pick["id"]])
             out.append({"line": line, "src": pick["id"], "start": round(used_at[pick["id"]], 3), "dur": round(d, 3),
-                        "kind": "video", "loop": take < d})
-            used_at[pick["id"]] += take
-            left[pick["id"]] -= take
+                        "kind": "video", "loop": got < d, "look": "dish" if (pick.get("look") == "dish" or not looked) else "other",
+                        "push": False})
+            used_at[pick["id"]] += got
+            left[pick["id"]] -= got
             last = pick["id"]
         elif photos:
             ph = photos[pi % len(photos)]
             pi += 1
-            out.append({"line": line, "src": ph["id"], "start": 0.0, "dur": round(d, 3), "kind": "photo", "loop": False})
+            out.append({"line": line, "src": ph["id"], "start": 0.0, "dur": round(d, 3), "kind": "photo", "loop": False,
+                        "look": "other", "push": False})
             last = ph["id"]
         else:
-            out.append({"line": line, "src": None, "start": 0.0, "dur": round(d, 3), "kind": "none", "loop": False})
+            out.append({"line": line, "src": None, "start": 0.0, "dur": round(d, 3), "kind": "none", "loop": False,
+                        "look": "other", "push": False})
     return out
 
 

@@ -1548,7 +1548,12 @@ function fmPaint(r){FM=r;$('#fm-on').checked=!!r.on;const b=$('#fm-badge');b.cla
   if(busy)window.FMT=setTimeout(()=>{if(!document.hidden&&$('#fm-card')&&$('#fm-card').offsetParent)loadFilms();else fmPaint(FM)},20000)}
 function fmWatch(w){if(!w||!w.length)return'';const ok=w.filter(x=>x.ok).length;
   return `<div class="mut">Interesting-to-watch check: <b style="color:${ok===w.length?'var(--ok,#15803d)':'var(--warn,#b45309)'}">${ok}/${w.length}</b> ${w.filter(x=>!x.ok).map(x=>'✗ '+esc(x.rule)+' ('+esc(x.why||'')+')').join(' · ')}</div>`}
-function fmExtra(f){const out=[];out.push(fmWatch(f.watch));
+function fmDish(x,name,next){if(!x)return'';
+  if(x.share!=null)return `<div class="mut">The finished dish on screen: <b style="color:${x.ok?'var(--ok,#15803d)':'var(--warn,#b45309)'}">${Math.round(x.share*100)}%</b> of the film${x.ok?'':' (under 40%: made only because you chose to)'}, opening with ${x.first==='photo'?'a photo of it':x.first?'footage of it':'something else'}</div>`;
+  if(x.ok)return `<div class="mut">Footage of the finished ${esc(name||'dish')}: ${Math.round(x.have||0)} s found (${Math.round(x.need||0)} s needed) — enough</div>`;
+  return `<div style="color:var(--warn,#b45309)"><b>${esc(x.note||('Not enough footage of '+(name||'this dish')))}</b>${next?` Next topic: ${esc(next)}.`:''} Make video still makes it (your choice); it is never made automatically like this.</div>`}
+function fmExtra(f){const out=[];out.push(fmWatch(f.watch));out.push(fmDish(f.dish,f.topic,null));
+  if(f.next_topic)out.push(`<div class="mut">Next topic: ${esc(f.next_topic)} — press Make one now, or add it to the queue.</div>`);
   if(f.phrases&&f.phrases.length)out.push(`<div class="mut">Search phrases: ${f.phrases.map(esc).join(' · ')}</div>`);
   if(f.footage_s){const x=f.footage_s;out.push(`<div class="mut">Picture: your licensed clips ${Math.round(x.own||0)}s · Commons videos ${Math.round(x.commons||0)}s · photos ${Math.round(x.photo||0)}s</div>`)}
   const th=f.thumb;if(th&&th.thumb){out.push(`<div class="row" style="gap:8px;align-items:flex-start;margin-top:4px"><img src="${esc(th.thumb)}?v=${Date.now()%100000}" style="height:120px;border-radius:6px">
@@ -1564,7 +1569,7 @@ async function fmDraft(id){const box=$('#fm-draft');try{const d=await api(`/api/
       <td>${ph}${chosen?`<div class="mut" style="font-size:11px">${esc(chosen.credit||'')} · ${esc(chosen.license||'')}${chosen.source?` · <a href="${esc(chosen.source)}" target="_blank" rel="noopener">source</a>`:''}</div>`:''}</td></tr>`}).join('');
   box.innerHTML=`<div><b>${esc(d.title||d.topic||'')}</b> — ${esc(d.format==='long'?'long film 16:9':'Short 9:16')}, about ${Math.round(d.est||0)} s${d.source==='fallback'?' (checked fallback story)':''}</div>
     <div style="margin-top:4px"><b>Story${d.structure?` (${esc(d.structure)})`:''}:</b> ${esc(d.story||'')}</div>
-    ${fmWatch(d.watch)}
+    ${fmWatch(d.watch)}${fmDish(d.dish,d.dish_name,d.next_topic)}
     <div style="margin-top:6px">Voice: ${(d.voices||[]).length?`<select id="fm-dvoice">${d.voices.map(v=>`<option value="${esc(v)}" ${v===d.voice?'selected':''}>${esc(v.replace('omni:','').replace('_',' '))}</option>`).join('')}</select>`:esc(d.voice||'')} ${d.voice_url?`<audio controls preload="none" src="${esc(d.voice_url)}" style="height:30px;vertical-align:middle"></audio>`:''}</div>
     <div style="overflow-x:auto;margin-top:6px"><table class="sm"><tr><th>#</th><th>Narration (edit it)</th><th>Camera · sound</th><th>Photo (pick one)</th></tr>${rows}</table></div>
     <div class="row" style="gap:8px;margin-top:8px"><button class="btn sm brand" id="fm-dmake">Make video</button><button class="btn sm" id="fm-drew">Rewrite story</button><button class="btn sm" id="fm-dsave">Save changes</button><button class="btn sm" id="fm-dclose">Close</button></div>`;
