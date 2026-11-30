@@ -559,8 +559,9 @@ def give_back(s, c) -> None:
     had moved one Short from that day (`from`) to the end of its line (`to`). Normally that Short is still at `to` and
     goes back. The same-video spreading (tuneups.spread_sources / respace_waiting) may have exchanged its time with
     another waiting clip meanwhile: then the clip that holds the end-of-line slot `to` now takes the day back (the line
-    loses its extra end slot, no gap appears anywhere). Never a clip on YouTube, a film / long video / PC-folder clip,
-    and never into a clash: not when another clip of the same source video has that local day (then nothing moves)."""
+    loses its extra end slot, no gap appears anywhere). Never a clip on YouTube, a film / long video / PC-folder clip;
+    that other clip never into a clash: not when another clip of its source video has that local day (then nothing
+    moves). The Short itself always goes back to its own time (it was there before the film came)."""
     mv = (c.kw.get("film") or {}).get("moved") if isinstance(c.kw, dict) else None
     if not mv or not mv.get("cid"):
         return
@@ -583,8 +584,8 @@ def give_back(s, c) -> None:
                                                     Clip.publish_at.between(now_at - timedelta(seconds=60),
                                                                             now_at + timedelta(seconds=60)))
                      if movable(x) and at_to(x)), None)
-    if pick is None or _same_source_day(s, pick, was):
-        return
+    if pick is None or (pick is not m and _same_source_day(s, pick, was)):
+        return  # (the Short itself goes back to where it was before the film came; another clip never into a clash)
     pick.publish_at = was
     c.kw = {**c.kw, "film": {**c.kw["film"], "moved": {**mv, "given_back": _iso(utcnow()), "given_to": pick.id}}}
 

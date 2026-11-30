@@ -411,15 +411,16 @@ FILM_MODE = "film"  # app/films.py: a story film's project; it takes one Short's
 
 def films_per_day(s, dest_id: int) -> int:
     """Story Shorts a day this channel gets from app/films.py (0-2): each takes one Short's place, so the line of clips
-    needs that many fewer a day. 0 when films are off, switched off for the account, or made for another channel."""
+    needs that many fewer a day. 0 when films are off, switched off for the account, made for another channel, or no
+    helper PC can make them right now (films.helper_ready: then films.films_due plans none)."""
     try:
         from . import films
 
         if not films.allowed():
             return 0
         cfg = films.settings()
-        if not cfg.get("on") or films.dest_for(s, cfg) != dest_id:
-            return 0
+        if not cfg.get("on") or films.dest_for(s, cfg) != dest_id or not films.helper_ready()[0]:
+            return 0  # (no helper PC that can make films: none are planned, the clips keep every place)
         return int(films.per_day_now(cfg)[0] or 0)
     except Exception:  # noqa: BLE001  (a forecast never fails for this)
         return 0
