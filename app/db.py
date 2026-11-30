@@ -122,7 +122,8 @@ class Project(Base):
     analysis_since = Column(DateTime)
     analysis_lease = Column(DateTime)
     analysis_tries = Column(Integer, default=0)
-    src_views = Column(Integer)  # views of the source video when it was read (the popularity floor: app/plan.py)
+    src_views = Column(BigInteger)  # views of the source video when it was read (the popularity floor: app/plan.py);
+    #                                 BIGINT: a hit video has more views than a 32-bit number holds
     src_published = Column(String(40))  # when the source video went up (ISO time, or yt-dlp's YYYYMMDD)
     created_at = Column(DateTime, default=utcnow)
 

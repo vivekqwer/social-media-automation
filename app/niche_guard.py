@@ -7,8 +7,10 @@ A YouTube channel (Destination) HAS a niche when
 A channel without a niche is never touched — except for its BLOCKED words (below).
 
 Blocked words ("Never post videos about", 30 Nov 2026: the owner blocked beef on the food channel): the Super Admin
-writes them per channel next to the niche words (same address, field "blocked"; setting niche_blocked). A source video
-whose title or tags contain one of them is off topic, whatever else is true: a creator typical for the channel, a
+writes them per channel next to the niche words, separated by commas (same address, field "blocked"; setting
+niche_blocked). A phrase of several words counts as a phrase ("red meat" does not block "red"); words are matched
+whole and as written, only a plural s is let through (beef = beefs; "news" never becomes "new"). A source video whose
+title or one of its first 12 tags contains one of them is off topic, whatever else is true: a creator typical for the channel, a
 matching niche word, a video with too few tags to judge, a channel without a niche. Only my own videos stay exempt.
 Everything after that is the same as for any off-topic clip (parked, never deleted; new videos skipped).
 
@@ -127,10 +129,23 @@ def get_blocked(dest_id: int) -> str:
     return _blocked_words().get(str(int(dest_id)), "")
 
 
+def _phrases(words) -> list:
+    """The blocked phrases as typed, one per comma / semicolon / line: [(its words, as typed)]. A phrase of several
+    words is ONE entry ("red meat" does not block "red")."""
+    import re
+
+    out = []
+    for part in re.split(r"[,;\n]+", str(words or "")):
+        toks = kw.tokens(part)
+        if toks and (len(toks) > 1 or len(toks[0]) > 1 or kw.DEVA.search(toks[0])):
+            out.append((toks, " ".join(part.split())))
+    return out
+
+
 def set_blocked(dest_id: int, words: str) -> dict:
-    """Save (or with '' remove) the blocked words of one channel. Words are separated by spaces or commas."""
+    """Save (or with '' remove) the blocked words / phrases of one channel, separated by commas."""
     d = _blocked_words()
-    words = " ".join(str(words or "").replace(",", " ").split())[:2000]
+    words = ", ".join(dict.fromkeys(typed for _toks, typed in _phrases(words)))[:2000]
     if words:
         d[str(int(dest_id))] = words
     else:
@@ -140,24 +155,30 @@ def set_blocked(dest_id: int, words: str) -> dict:
 
 
 def _blocked_stems(words: str) -> dict:
-    """{stem: the word as written} — singular/plural folded like every topic word ("beef", "Beefs" -> beef)."""
-    out = {}
-    for w in str(words or "").replace(",", " ").split():
-        for t in kw.tokens(w):
-            if len(t) > 1 or kw.DEVA.search(t):
-                out.setdefault(kw._stem(t), w)
-    return out
+    """{the phrase's words, lower case, joined by one space: the phrase as written}. The words are NOT stemmed
+    ("news" stays "news"); blocked_hit lets only a plural s on the last word through."""
+    return {" ".join(toks): typed for toks, typed in _phrases(words)}
+
+
+def _same(tok: str, word: str) -> bool:
+    return tok == word or (word.isascii() and tok == word + "s")  # beef = beefs; nothing else is folded
 
 
 def blocked_hit(prof: dict | None, title, tags) -> str:
-    """The blocked word (as the Super Admin wrote it) found in the video's title or ANY of its tags, '' = none."""
+    """The blocked word or phrase (as the Super Admin wrote it) found in the video's title or one of its first 12
+    tags (what the niche check itself reads: _video_stems), '' = none. Whole words, in the typed order, inside ONE
+    title / tag."""
     blocked = (prof or {}).get("blocked") or {}
     if not blocked:
         return ""
-    words = kw.stems(" ".join([str(title or "")] + [str(t) for t in list(tags or [])[:60]]))
-    for st, word in blocked.items():
-        if st in words:
-            return word
+    texts = [kw.tokens(title)] + [kw.tokens(x) for x in list(tags or [])[:12]]
+    for key, typed in blocked.items():
+        ph = key.split(" ")
+        n = len(ph)
+        for toks in texts:
+            for i in range(len(toks) - n + 1):
+                if all(toks[i + j] == ph[j] for j in range(n - 1)) and _same(toks[i + n - 1], ph[-1]):
+                    return typed
     return ""
 
 
@@ -285,11 +306,16 @@ def preview(s=None, force: bool = False) -> dict:
                                            "why": why})
                 share = len(row["off"]) / max(1, len(line))
                 row["share"] = round(share, 2)
+                row["blocked_off"] = sum(1 for o in row["off"] if BLOCKED_MARK in o["why"])  # about a blocked word
                 if not row["off"]:
                     row["action"] = "all on topic"
                 elif share > MAX_SHARE and not force:
-                    row["action"] = (f"too many ({len(row['off'])} of {len(line)} waiting clips): nothing is parked, "
-                                     "the owner is told — check the channel's niche")
+                    # never silent: the 40 % stop also holds back clips about a BLOCKED word — say how many
+                    row["action"] = (f"too many ({len(row['off'])} of {len(line)} waiting clips"
+                                     + (f", {row['blocked_off']} of them about a blocked word" if row["blocked_off"] else "")
+                                     + "): NOTHING is parked, the owner is told — check the channel's niche"
+                                     + (" and its blocked words; those clips still go out until this is settled"
+                                        if row["blocked_off"] else ""))
                 else:
                     row["action"] = f"park {len(row['off'])} of {len(line)}"
                 row["refused"] = bool(row["off"]) and share > MAX_SHARE and not force
@@ -300,7 +326,7 @@ def preview(s=None, force: bool = False) -> dict:
             s.close()
 
 
-def _tell(dest_name: str, n: int, total: int, did: int):
+def _tell(dest_name: str, n: int, total: int, did: int, blocked: int = 0):
     """One message a day per channel: parking would empty too much of the line."""
     day = utcnow().strftime("%Y-%m-%d")
     try:
@@ -314,6 +340,9 @@ def _tell(dest_name: str, n: int, total: int, did: int):
     text = (f"Channel “{dest_name}”: {n} of its {total} waiting clips look off topic for its niche. That is more than "
             f"{int(MAX_SHARE * 100)}%, so nothing was parked. Please check the channel's niche (Sources → What is your "
             "channel about?) or the list in the Super Admin's niche check.")
+    if blocked:
+        text += (f" {blocked} of them are about a word this channel never posts (blocked word): they were NOT parked "
+                 "either and still go out until this is settled.")
     try:
         from . import phone
 
@@ -344,8 +373,9 @@ def apply(force: bool = False) -> dict:
                 continue
             res["channels"] += 1
             if row.get("refused"):
-                res["refused"].append({"dest_id": row["dest_id"], "off": len(row["off"]), "waiting": row["waiting"]})
-                _tell(row["channel"] or "", len(row["off"]), row["waiting"], row["dest_id"])
+                res["refused"].append({"dest_id": row["dest_id"], "off": len(row["off"]), "waiting": row["waiting"],
+                                       "blocked": row.get("blocked_off", 0), "why": row["action"]})
+                _tell(row["channel"] or "", len(row["off"]), row["waiting"], row["dest_id"], row.get("blocked_off", 0))
                 continue
             for o in row["off"]:
                 note = PARK_NOTE.format(dest=row["channel"] or "this channel", niche=row["niche"] or "not set",
@@ -371,7 +401,9 @@ def apply(force: bool = False) -> dict:
         except Exception:  # noqa: BLE001
             pass
     set_setting(LAST_KEY, json.dumps({"at": utcnow().isoformat() + "Z", "parked": res["parked"],
-                                      "refused": len(res["refused"])}))
+                                      "refused": len(res["refused"]),  # channels where the 40 % stop held everything back
+                                      "refused_off": sum(r["off"] for r in res["refused"]),
+                                      "refused_blocked": sum(r.get("blocked", 0) for r in res["refused"])}))
     return res
 
 

@@ -12,10 +12,14 @@ check; the PC archive). A year is never rendered ahead. This module is
 * a POPULARITY FLOOR for source videos (switch "sources.popular"): a video is only cut when it has enough views OR
   enough views a day (either one). The numbers come with the video details the app reads anyway (videos.list costs one
   unit whatever parts are asked: "statistics" was added to that same call; yt-dlp returns them too) — no extra YouTube
-  quota. Unknown numbers never refuse a video. A refused video is remembered with its numbers (never fetched again
-  while it is still below the floor) and comes back by itself when the floor is lower. The floor RELAXES one step a
-  day while less than the day's need went into the line and the floor refused something; it tightens one step again
-  after 7 full days;
+  quota. Unknown numbers never refuse a video. A refused video that could pass a LOWER level is remembered with its
+  numbers (never fetched again while it is still below the floor; a topic search pages past it) and comes back by
+  itself when the floor is lower; one below even the lowest level stays marked as seen by its source for good. Nothing
+  is ever forgotten and read again. What the floor may spend is bounded: a source's run stops after
+  MAX_REFUSALS_PER_RUN refusals, after a refusal the next video is only read while the day's uploads are covered
+  (quota.can_read), and FLOOR_READS_PER_DAY refused reads a day per account is the hard ceiling (then the sources
+  wait until tomorrow). The floor RELAXES one step a day while less than the day's need went into the line and the
+  floor refused something; it tightens one step again after 7 full days;
 * SELF-CORRECTION (switch "plan.autofix", the account's own on/off): when a channel's supply was below its daily need
   on each of the last 3 full days — and the line is not simply full to its cap, and the disk is not low — at most
   MAX_NEW_PER_DAY new sources a day are switched on for the channel's own niche: creators whose Creative Commons
@@ -45,7 +49,11 @@ MAX_ADDED_ON = 20  # sources added by the plan and still switched on, at most
 PROVEN_MIN = 2  # source videos of one creator that already gave good clips on this channel
 CAP_NEAR = 0.9  # the line counts as "full to its cap" from this share on (the sources pause at the cap)
 KEEP_DAYS = 45  # days of counters kept
-HELD_MAX = 1500  # refused videos remembered (ids + numbers)
+HELD_MAX = 1500  # refused videos remembered (ids + numbers) so that they come back when the floor is lower
+MAX_REFUSALS_PER_RUN = 5  # a source's run stops after this many videos below the floor (each cost one video read)
+FLOOR_READS_PER_DAY = 100  # video reads a day, per account, that may end in "not popular enough": what the floor may
+#                            spend at most (YouTube quota units; about 1,350 are spare beyond the day's 5 uploads)
+STATUS_TTL = 180.0  # seconds the card's numbers are remembered per account (the page asks often)
 LOG_KEEP = 60
 
 # (views, views a day): a video passes with EITHER one. LEVELS[0] is the floor a copy starts with.
@@ -217,6 +225,21 @@ def held_back(video_id: str, fl: dict | None = None, held: dict | None = None) -
     return not passes(row[0], row[1], fl["level"])
 
 
+def is_held(video_id: str) -> bool:
+    """Is this refused video remembered (it may come back at a lower floor)? False = it was below even the lowest
+    level, or the memory was full: its source keeps it marked as seen, so it is never read again."""
+    return str(video_id) in _held()
+
+
+def held_ids() -> set:
+    """Ids still held back by the floor in force: a topic search skips them and pages on (one settings read)."""
+    fl = floor()
+    if not fl["on"]:
+        return set()
+    held = _held()
+    return {v for v in held if held_back(v, fl, held)}
+
+
 def not_held(ids: list) -> list:
     """autopilot: the candidates without the videos still held back by the floor (one settings read)."""
     fl = floor()
@@ -226,15 +249,51 @@ def not_held(ids: list) -> list:
     return [i for i in ids if not held_back(i, fl, held)]
 
 
+def spent_today(now: datetime | None = None) -> int:
+    """Video reads that ended in "not popular enough" today (UTC day), for this account."""
+    sp = _load(FLOOR).get("spent")
+    day = (now or utcnow()).date().isoformat()
+    return int(sp.get("n") or 0) if isinstance(sp, dict) and sp.get("d") == day else 0
+
+
+def reads_left(now: datetime | None = None) -> int | None:
+    """Refused reads the floor may still cause today (None = the floor is off: nothing is counted)."""
+    return max(0, FLOOR_READS_PER_DAY - spent_today(now)) if floor()["on"] else None
+
+
+def read_block(after_refusal: bool = False) -> str:
+    """autopilot, before a source reads the next video: '' = go on. The day's ceiling is used up -> the sources wait
+    until tomorrow. Right after a refusal (the extra read only the floor causes) also: uploads first — the next
+    video is only read while today's YouTube budget still covers every upload that is due."""
+    left = reads_left()
+    if left is None:
+        return ""
+    if left <= 0:
+        return (f"paused: {FLOOR_READS_PER_DAY} videos were checked today and were not popular enough; the sources "
+                "go on tomorrow (the popularity floor lowers itself when too few pass)")
+    if after_refusal:
+        try:
+            from . import quota
+            from .comments import _uploads_due_here
+
+            if not quota.can_read(1, _uploads_due_here()):
+                return "paused: today's YouTube budget is kept for the uploads (no more videos are checked for popularity)"
+        except Exception:  # noqa: BLE001
+            pass
+    return ""
+
+
 def floor_check(info: dict, mode: str | None = None, kind: str | None = None) -> str:
-    """autopilot._process_video: '' = the video may be cut. Else the plain reason (and the video is remembered with
-    its numbers). My own videos, viral picks (chosen for their numbers already) and videos whose views are unknown
-    always pass."""
+    """autopilot._process_video: '' = the video may be cut. Else the plain reason. My own videos, viral picks (chosen
+    for their numbers already) and videos whose views are unknown always pass. A refusal counts toward the day's
+    ceiling; the video is remembered with its numbers when a lower level could let it pass (is_held) — nothing is
+    ever dropped from that memory, so nothing is read twice; when it is full the video simply stays seen."""
     if mode in ("own", "original") or kind in ("viral", "reel"):
         return ""
     fl = floor()
     if not fl["on"]:
         return ""
+    vid = str(info.get("video_id"))
     views = info.get("src_views")
     rate = per_day_views(views, info.get("src_published"))
     if passes(views, rate, fl["level"]):
@@ -242,11 +301,13 @@ def floor_check(info: dict, mode: str | None = None, kind: str | None = None) ->
     try:
         v = _load(FLOOR)
         held = v.get("held") if isinstance(v.get("held"), dict) else {}
-        held[str(info.get("video_id"))] = [int(views), round(rate, 1) if rate is not None else None, utcnow().date().isoformat()]
-        if len(held) > HELD_MAX:
-            for k in sorted(held, key=lambda k: held[k][2])[: len(held) - HELD_MAX]:
-                held.pop(k, None)
+        if passes(views, rate, len(LEVELS) - 1) and (vid in held or len(held) < HELD_MAX):
+            held[vid] = [int(views), round(rate, 1) if rate is not None else None, utcnow().date().isoformat()]
         v["held"] = held
+        day = utcnow().date().isoformat()
+        sp = v.get("spent") if isinstance(v.get("spent"), dict) and v["spent"].get("d") == day else {"d": day, "n": 0}
+        sp["n"] = int(sp.get("n") or 0) + 1
+        v["spent"] = sp
         set_setting(FLOOR, json.dumps(v))
     except Exception:  # noqa: BLE001
         log.exception("plan: remembering a video below the floor")
@@ -308,7 +369,9 @@ def forecast(ahead: int, per_day: int, supply: float | None, today: date, horizo
 
 
 # ---------------------------------------------------------------- numbers from the tables
-LINE = ("queued", "uploading", "uploaded")  # a clip that went into the line (and maybe on to YouTube)
+# a clip that was made and went into the line (and maybe on to YouTube) — or waits for the owner's approval
+# ("rendered": an account with "Review first" makes clips too; not counting them made such accounts look short)
+LINE = ("queued", "uploading", "uploaded", "rendered")
 MAKING = ("fetching", "rendering")
 
 
@@ -348,11 +411,11 @@ def supply_days(s, dest_id: int, now: datetime, tz: int, days: int = 14) -> list
     Counted by the day the clip was made (Clip.created_at): a parked clip brought back later counts on its first day."""
     today = _lday(now, tz)
     start = datetime.combine(today - timedelta(days=days), datetime.min.time()) + timedelta(minutes=tz)
-    rows = s.query(Clip.created_at, Clip.status, Clip.autoqueue, Clip.publish_at).filter(
+    rows = s.query(Clip.created_at, Clip.status).filter(
         Clip.destination_id == dest_id, Clip.created_at >= start, Clip.removed_at.is_(None)).all()
     per = Counter()
-    for at, status, aq, pub in rows:
-        if status in LINE or (status in MAKING and aq and pub is not None):
+    for at, status in rows:
+        if status in LINE or status in MAKING:  # (being made right now: it goes into the line or to review next)
             per[_lday(at, tz)] += 1
     return [per.get(today - timedelta(days=i), 0) for i in range(days, 0, -1)]
 
@@ -453,8 +516,28 @@ def status(now: datetime | None = None) -> dict:
             "reasons": REASONS, "floor": {k: fl[k] for k in ("on", "level", "views", "per_day", "manual", "why", "at")},
             "floor_levels": fl["levels"],
             "disk_free_gb": round(free, 2) if free is not None else None, "disk_min_gb": autopilot.min_free_gb(),
+            "floor_reads": {"today": spent_today(now), "max": FLOOR_READS_PER_DAY},
             "queue_cap": cap, "helper_online": _helper(), "auto": cfg["auto"], "autofix": on(PERM_FIX),
             "added": [a for a in st["added"] if not a.get("off")][-10:], "log": st["log"][-8:], "notes": notes}
+
+
+_cache: dict = {}  # account (tenant id) -> (time, answer); keyed by account, never one value for all
+
+
+def status_cached(fresh: bool = False) -> dict:
+    """status() for the page: computed at most every STATUS_TTL seconds per account (an open dashboard asks again and
+    again; the numbers move by the hour). fresh=True after the account changed something on the card."""
+    import time
+
+    from . import tenant
+
+    tid = tenant.current()
+    hit_ = _cache.get(tid)
+    if not fresh and hit_ and time.time() - hit_[0] < STATUS_TTL:
+        return hit_[1]
+    out = status()
+    _cache[tid] = (time.time(), out)
+    return out
 
 
 def _doing(c: dict, cfg: dict, fl: dict, free, st: dict) -> list:
@@ -756,7 +839,7 @@ def router():
 
     @r.get("/api/plan")
     def plan_get():
-        return status()
+        return status_cached()
 
     @r.post("/api/plan")
     def plan_set(body: PlanIn):
@@ -768,20 +851,21 @@ def router():
             save(body.horizon, body.auto)
         except ValueError as e:
             raise HTTPException(400, str(e) if "last day" in str(e) else "Write the last day like 2027-12-31.")
-        return status()
+        return status_cached(fresh=True)
 
     @r.post("/api/plan/undo")
     def plan_undo(body: UndoIn):
         try:
-            return undo(body.source_id)
+            undo(body.source_id)
         except ValueError as e:
             raise HTTPException(404, str(e))
+        return status_cached(fresh=True)
 
     @r.post("/api/plan/floor")
     def plan_floor_own(body: OwnFloorIn):
         """The account's own switch: cut only popular source videos, or every video of its sources."""
         set_floor(on_=body.on)
-        return status()
+        return status_cached(fresh=True)
 
     @r.post("/api/admin/plan/floor")
     def plan_floor(body: FloorIn):
@@ -792,6 +876,6 @@ def router():
             set_floor(manual=False)
         if body.on is not None:
             set_floor(on_=body.on)
-        return status()
+        return status_cached(fresh=True)
 
     return r

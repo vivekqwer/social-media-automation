@@ -421,19 +421,27 @@ def run_channel(channel_id: int):
             # never clip a video twice, whichever source found it first
             used = {v for (v,) in s.query(Project.video_id).filter(Project.video_id.isnot(None))}
             seen |= used
+            early = plan.read_block()
+            if early:  # the day's ceiling of popularity checks is used up: nothing is searched or listed either
+                ch.last_status, ch.last_run = early, utcnow()
+                s.commit()
+                return
+            # videos the popularity floor refused and still holds back (app/plan.py) are not in `seen` — they may come
+            # back when the floor is lower — so every search / list must skip them too, or a topic source would get
+            # the same first results on every run and never move on to the next ones
+            skip = seen | plan.held_ids()
             if topic:  # Creative Commons videos only, found by YouTube search
                 youtube.SEARCH_NOTE.set("")
-                ids = youtube.api_search_cc(search_q, seen, ch.videos_per_run * 3)
+                ids = youtube.api_search_cc(search_q, skip, ch.videos_per_run * 3)
                 if not ids:
                     why = youtube.SEARCH_NOTE.get()
                     log.append(f"search skipped: {why}" if why else "no new Creative Commons videos found for this topic")
-                ids = plan.not_held(ids)  # videos the popularity floor refused stay out until it is lower (not fetched again)
             else:
                 ids = None
                 if ch.pick == "popular":  # most viewed of their recent uploads first (permission sources)
                     from . import creator_discovery
 
-                    ids = creator_discovery.popular_video_ids(ch.resolved_url, seen, ch.videos_per_run * 4,
+                    ids = creator_discovery.popular_video_ids(ch.resolved_url, skip, ch.videos_per_run * 4,
                                                               ch.destination_id)
                 if ids is None:
                     ids = [i for i in list_video_ids(ch.resolved_url, ch.videos_per_run * 4) if i not in seen]
@@ -442,9 +450,13 @@ def run_channel(channel_id: int):
                     ids = plan.not_held([i for i in list_video_ids(ch.resolved_url, OLDER_DEPTH) if i not in seen])
                     if ids:
                         log.append("nothing new: taking older videos of this channel")
-            made = 0
+            made, refused = 0, 0
             for vid in ids:
                 if made >= ch.videos_per_run:
+                    break
+                stop = plan.read_block(after_refusal=refused > 0)  # the floor's spending is bounded, uploads come first
+                if stop:
+                    log.append(stop)
                     break
                 waiting = s.query(Clip).filter(Clip.destination_id == ch.destination_id,
                                                Clip.status.in_(["queued", "fetching", "rendering"])).count()
@@ -462,9 +474,14 @@ def run_channel(channel_id: int):
                     if _process_video(s, ch, vid, log):
                         made += 1
                     elif log and "not popular enough yet" in log[-1]:
-                        seen.discard(vid)  # below the popularity floor: it may come back when the floor is lower (its
-                        ch.seen = list(seen)  # numbers are remembered, so it is not fetched again until then)
-                        s.commit()
+                        refused += 1
+                        if plan.is_held(vid):  # it could pass a lower floor: not marked as seen, so it may come back
+                            seen.discard(vid)  # (its numbers are remembered: not fetched again until then). One below
+                            ch.seen = list(seen)  # even the lowest floor stays seen for good.
+                            s.commit()
+                        if refused >= plan.MAX_REFUSALS_PER_RUN:
+                            log.append(f"stopped for now: {refused} videos in a row were not popular enough")
+                            break
                     elif not topic and log and strikes.BLOCKED_SKIP in log[-1]:
                         ch.auto = False  # this channel's own videos are all from the struck creator: stop, do not go on
                         log.append("source stopped")

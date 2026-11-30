@@ -690,7 +690,21 @@ FULL_PENDING_MAX = timedelta(hours=12)  # a full re-make not done by then: the c
 UPLOAD_SAFE = timedelta(hours=48)  # never taken / given back when its upload may come within this
 FULL_MARGIN = FULL_PENDING_MAX + timedelta(hours=24)  # never started for a clip public sooner than this
 GIVE_BACK = timedelta(hours=24)  # a pending clip public sooner than this is given back at once
-FREE_DISK_MIN = int(1.5 * 1024 ** 3)
+FREE_DISK_MIN = int(1.5 * 1024 ** 3)  # free space before a clip WITHOUT any finished video is made (a new file on the disk)
+# A full re-make of a clip that HAS its finished video only replaces that file. While it runs the folder holds, next
+# to the old video: the downloaded section (the helper's upload: src/*.part, then renamed), body.mp4, the copy that
+# becomes out.mp4, hook.mp4 and the final out.tmp.mp4 — measured on a real 14 s 1080x1920 render (test_growth2):
+# section 13.4 MB + body 3.4 + opening 0.7 + two copies of the finished video 3.1 each = 23.8 MB; by the same sum a
+# 20 s clip from a 1080p source stays under about 80 MB. Only ONE runs at a time on the whole server (all accounts),
+# and when it is done the folder is put back to what it held before (_tidy), so the net change is the new video
+# minus the old one. 300 MB is more than ten times the measured peak. (New clips still wait below autopilot's own
+# limit, and a clip that has no video at all below FREE_DISK_MIN.)
+REMAKE_FREE_MIN = 300 * 1024 ** 2
+# one helper PC serves every account: full re-makes are bounded across ALL accounts (kept in the owner's copy), not
+# only per account — one at a time on the whole server, FULL_PER_DAY_ALL a day together, customers before the owner
+SHARED_KEY = "remake_full_all"  # {"day": {"d", "n"}, "busy": {"tid", "cid", "at"}, "want": {tenant: iso}}
+FULL_PER_DAY_ALL = 24
+WANT_FRESH = timedelta(minutes=10)  # a customer had a full re-make ready this lately: the owner's copy waits
 HELPER_WINDOW = timedelta(minutes=30)
 BLOCK_MEMORY = timedelta(hours=6)  # a full re-make ended in "fetching"/"failed": the server counts as blocked this long
 _state_lock = threading.RLock()  # every read-change-write of the state below (one server process)
@@ -1003,8 +1017,60 @@ def _full_running(st: dict) -> int:
         return n
 
 
-def full_block(st: dict | None = None, now=None) -> str | None:
-    """Why no full re-make may start now (None = it may)."""
+def _shared(fn=None):
+    """The state every account shares (in the owner's copy): read, or changed with fn(v) under the lock."""
+    from . import tenant
+    from .db import get_setting, set_setting
+
+    with _state_lock, tenant.use(tenant.OWNER):
+        try:
+            v = json.loads(get_setting(SHARED_KEY) or "{}") or {}
+        except (ValueError, TypeError):
+            v = {}
+        if not isinstance(v, dict):
+            v = {}
+        v.setdefault("day", {})
+        v.setdefault("busy", None)
+        v.setdefault("want", {})
+        if fn is None:
+            return v
+        out = fn(v)
+        set_setting(SHARED_KEY, json.dumps(v))
+        return out
+
+
+def shared_block(tid: int, now) -> str | None:
+    """Why this account may not start a full re-make because of the OTHER accounts (None = it may): one helper PC."""
+    from . import tenant
+
+    try:
+        v = _shared()
+    except Exception:  # noqa: BLE001  (the shared state cannot be read: the account's own limits still hold)
+        return None
+    day = v.get("day") or {}
+    if day.get("d") == now.strftime("%Y-%m-%d") and int(day.get("n") or 0) >= FULL_PER_DAY_ALL:
+        return "today's full re-makes are done for all accounts together (one helper PC)"
+    b = v.get("busy") or {}
+    try:
+        fresh = bool(b) and now - datetime.fromisoformat(b.get("at") or "") < FULL_PENDING_MAX + timedelta(hours=1)
+    except (TypeError, ValueError):
+        fresh = False
+    if fresh and int(b.get("tid") or 0) != int(tid):
+        return "another account's clip is being re-made (one at a time on the one helper PC)"
+    if int(tid) == tenant.OWNER:
+        for k, at in (v.get("want") or {}).items():
+            try:
+                if int(k) != tenant.OWNER and now - datetime.fromisoformat(at) < WANT_FRESH:
+                    return "customers' clips are re-made first"
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def full_block(st: dict | None = None, now=None, shared: bool = True) -> str | None:
+    """Why no full re-make may start now (None = it may). The disk bound here is the one for a re-make that replaces
+    a finished video (REMAKE_FREE_MIN); _pick asks for FREE_DISK_MIN before a clip that has no video at all."""
+    from . import tenant
     from .db import utcnow
 
     st = st if st is not None else _rstate()
@@ -1014,8 +1080,12 @@ def full_block(st: dict | None = None, now=None) -> str | None:
     day = st.get("full_day") or {}
     if day.get("d") == now.strftime("%Y-%m-%d") and int(day.get("n") or 0) >= FULL_PER_DAY:
         return "today's full re-makes are done"
-    if _free_disk() < FREE_DISK_MIN:
+    if _free_disk() < REMAKE_FREE_MIN:
         return "the server disk is nearly full"
+    if shared:
+        why = shared_block(tenant.current(), now)
+        if why:
+            return why
     try:
         from . import botpause
 
@@ -1063,19 +1133,34 @@ def _pick():
             full.append(c)
             continue
         return c.id
-    if not full or full_block(now=now):
+    if not full or full_block(now=now, shared=False):
         return None
+    from . import tenant
+
+    tid, pick, roomy = tenant.current(), None, _free_disk() >= FREE_DISK_MIN
     with SessionLocal() as s:
         for c in reversed(full):  # the latest publish time first: the farthest from the uploader
             d, body, out = _files(c)
             if out is None:  # no file at all (the old rule): never when its upload is due
+                if not roomy:
+                    continue  # a NEW file on the disk: only with 1.5 GB free
                 if c.status == "queued" and c.publish_at and c.publish_at - lead < now + SOON:
                     continue
-                return c.id
+                pick = c.id
+                break
             if _upload_near(s, c.id, c.destination_id, c.publish_at, c.status, now):
                 continue
-            return c.id
-    return None
+            pick = c.id
+            break
+    if pick is None:
+        return None
+    # one helper PC for every account: this account has one ready — is it its turn?
+    if tid != tenant.OWNER:
+        try:
+            _shared(lambda v: v["want"].__setitem__(str(tid), now.isoformat()))  # the owner's copy waits for customers
+        except Exception:  # noqa: BLE001
+            log.warning("look re-make: could not note a customer's turn")
+    return None if shared_block(tid, now) else pick
 
 
 def _start_next(skip: tuple | None = None):
@@ -1166,13 +1251,29 @@ def _remake(cid: int) -> str:
                 pub = c.publish_at.isoformat() if c.publish_at else None
                 today = utcnow().strftime("%Y-%m-%d")
 
+                had = {"body": body is not None, "src": any(f.is_file() for f in (d / "src").iterdir()) if (d / "src").is_dir() else False}
+
                 def hand_out(st):
                     st["active"].pop(str(cid), None)
+                    # "hook": the re-make was (also) for the opening — only then is a failure a failed opening;
+                    # "had": what the folder held before, so that it is put back to that when the re-make is in
                     st["pending"][str(cid)] = {"aq": aq, "was": was, "at": utcnow().isoformat(), "out": old,
-                                               "path": out_path, "pub": pub}
+                                               "path": out_path, "pub": pub, "hook": bool(hook), "had": had}
                     day = st.get("full_day") or {}
                     st["full_day"] = {"d": today, "n": (int(day.get("n") or 0) if day.get("d") == today else 0) + 1}
                 _rmod(hand_out)
+                from . import tenant as _tn
+
+                my_tid = _tn.current()
+
+                def note_all(v):  # all accounts together: one at a time, FULL_PER_DAY_ALL a day
+                    dd = v.get("day") or {}
+                    v["day"] = {"d": today, "n": (int(dd.get("n") or 0) if dd.get("d") == today else 0) + 1}
+                    v["busy"] = {"tid": my_tid, "cid": cid, "at": utcnow().isoformat()}
+                try:
+                    _shared(note_all)
+                except Exception:  # noqa: BLE001
+                    log.warning("look re-make: could not note the shared count")
                 from .render import run_render
 
                 try:
@@ -1241,18 +1342,55 @@ def _follow(st: dict) -> bool:
             nocut = {"cut_v": -1} if lacks_cut(c) else {}  # still the old fades: not tried again by itself
             if c.status in WAITING:
                 s.execute(update(Clip).where(Clip.id == c.id).values(autoqueue=info.get("aq")))
+                _tidy(c, info.get("had"))
             elif own and c.status in ("failed", "fetching"):  # never a draft: that is someone else's now (parked, edited)
                 # made again only for the new look, and that failed (source gone, helper never came): the clip keeps
-                # the finished video it had and waits for its upload as before — never left failed
-                s.execute(update(Clip).where(Clip.id == c.id, Clip.status == c.status)
-                          .values(status=info.get("was") or "queued", output_path=info.get("path") or old, error=None,
-                                  autoqueue=info.get("aq"), hook_v=-1, fetch_since=None, publish_at=pub, **nocut))
+                # the finished video it had and waits for its upload as before — never left failed.
+                # Its publish time is only put back when it has none now: re-spacing may have moved the clip
+                # meanwhile, and the old time would then be another clip's slot. hook_v stays what the old video
+                # really has; only a re-make that was FOR the opening marks it failed (-1: not tried again by itself).
+                vals = dict(status=info.get("was") or "queued", output_path=info.get("path") or old, error=None,
+                            autoqueue=info.get("aq"), fetch_since=None, **nocut)
+                if c.publish_at is None and pub is not None:
+                    vals["publish_at"] = pub
+                if info.get("hook", True):
+                    vals["hook_v"] = -1
+                s.execute(update(Clip).where(Clip.id == c.id, Clip.status == c.status).values(**vals))
             elif not ok:
                 s.execute(update(Clip).where(Clip.id == c.id).values(sub_anim_v=-1, hook_v=-1, **nocut))
             s.commit()
         st["pending"].pop(key, None)
+        try:  # the one place on the helper PC is free again for every account
+            from . import tenant as _tn
+
+            me, done = _tn.current(), int(key)
+            _shared(lambda v: v.__setitem__("busy", None) if (v.get("busy") or {}).get("tid") == me
+                    and int((v.get("busy") or {}).get("cid") or 0) == done else None)
+        except Exception:  # noqa: BLE001
+            pass
         _count(st, ok, int(key))
     return busy
+
+
+def _tidy(c, had: dict | None):
+    """A full re-make is in: put the clip's folder back to what it held before (the downloaded section and the clean
+    body.mp4 were only needed to make the new video; production keeps neither for waiting clips). Never my own
+    uploaded file or a reel (they cannot be fetched again), never without the finished video being there."""
+    if not isinstance(had, dict):
+        return
+    try:
+        d, body, out = _files(c)
+        if out is None:
+            return
+        if not had.get("src") and (d / "src").is_dir():
+            for f in (d / "src").iterdir():
+                if f.is_file() and f.name not in ("upload.mp4", "reel.mp4"):
+                    f.unlink(missing_ok=True)
+        if not had.get("body"):
+            (d / "body.mp4").unlink(missing_ok=True)
+            (d / "hook.mp4").unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001  (tidying is an extra: cleanup_disk does it later anyway)
+        log.warning("look re-make: could not tidy the folder of clip %s", getattr(c, "id", "?"))
 
 
 def _count(st: dict, ok: bool, cid):
