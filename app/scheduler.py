@@ -547,6 +547,8 @@ def start():
     #   retitle_due          "Hook titles for videos already on YouTube" (and "Hook titles"; 20 a day, uploads first)
     #   pull_forward_due     no switch: only copies whose posts-per-day the Super Admin set (videos on YouTube to earlier slots)
     #   guard_due            "One topic per channel" (parks off-topic waiting clips; never more than 40% of a channel's line)
+    #   plan_due             "Popular videos only" (the floor's daily step) and "Plan fixes a shortfall by itself" (+ the
+    #                        account's own on/off on the Plan card); both checked inside plan.due
     #   long_due             "Long videos" (and the account's own on/off in My channels; the upload also waits while it is off)
     #   strike_mails         sending the request needs "Strike responder" too (strikes.send_due); reading YouTube's notices
     #                        and the creators' answers stays with "Permission mails to creators"
@@ -658,6 +660,9 @@ def start():
     from .tuneups import pull_forward_due  # posts a day from today: scheduled videos to earlier free slots (uploads first)
     add(pull_forward_due, "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=19))
+    from .plan import plan_due  # the plan: the popularity floor's daily step + self-correction (acts once a day;
+    add(plan_due, "interval", hours=1, max_instances=1, coalesce=True,  # both switches are checked inside)
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=21))
     from .niche_guard import guard_due
     add(when_on("niche.guard", guard_due), "interval", hours=6, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=16))  # one topic per channel: park off-topic waiting clips

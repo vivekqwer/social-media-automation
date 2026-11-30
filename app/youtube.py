@@ -364,14 +364,19 @@ def _iso_seconds(d: str) -> int:
 
 
 def api_video_info(video_id: str) -> dict | None:
-    r = client().videos().list(part="snippet,contentDetails,status", id=video_id).execute()
+    # "statistics" rides along in the same call (videos.list costs one unit whatever parts are asked): the views are
+    # what the popularity floor judges a source video by (app/plan.py) — no extra quota
+    r = client().videos().list(part="snippet,contentDetails,status,statistics", id=video_id).execute()
     quota.spend("read")
     items = r.get("items") or []
     if not items:
         return None
     it = items[0]
     sn = it["snippet"]
+    views = (it.get("statistics") or {}).get("viewCount")
     return {
+        "src_views": int(views) if str(views or "").isdigit() else None,  # None = hidden / unknown: never refused for it
+        "src_published": sn.get("publishedAt"),
         "video_id": video_id,
         "title": sn.get("title", ""),
         "channel": sn.get("channelTitle", ""),
