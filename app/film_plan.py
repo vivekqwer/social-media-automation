@@ -1026,8 +1026,13 @@ def assign_footage(timing: dict, sources: list[dict], min_seg: float = 1.2, max_
     used_at = {x["id"]: 0.0 for x in vids}
     out, last, pi = [], None, 0
 
+    uses = {x["id"]: 0 for x in vids}
+
     def take(pool, d):
-        for x in pool:  # the next video with enough left, never the same one twice running when another fits
+        # the next video with enough left, never the same one twice running when another fits; with looks, the
+        # least-used one first (every stretch of the dish and every clip takes its turn: variety, not one shot repeated)
+        pool = sorted(pool, key=lambda x: uses[x["id"]]) if looked else pool
+        for x in pool:
             if left[x["id"]] >= d and x["id"] != last:
                 return x
         x = next((x for x in pool if left[x["id"]] >= d), None)
@@ -1056,6 +1061,7 @@ def assign_footage(timing: dict, sources: list[dict], min_seg: float = 1.2, max_
                         "push": False})
             used_at[pick["id"]] += got
             left[pick["id"]] -= got
+            uses[pick["id"]] += 1
             last = pick["id"]
         elif photos:
             ph = photos[pi % len(photos)]
