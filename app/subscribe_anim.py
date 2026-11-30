@@ -1017,6 +1017,13 @@ def full_block(st: dict | None = None, now=None) -> str | None:
     if _free_disk() < FREE_DISK_MIN:
         return "the server disk is nearly full"
     try:
+        from . import botpause
+
+        if botpause.waits(now):
+            return "downloads are paused: YouTube is asking the helper PC to prove it is not a robot"
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         blocked = st.get("blocked_at") and now - datetime.fromisoformat(st["blocked_at"]) < BLOCK_MEMORY
     except (TypeError, ValueError):
         blocked = False

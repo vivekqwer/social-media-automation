@@ -110,9 +110,17 @@ def sweep_stale():
         keep = watchdog.enabled("helper")
     except Exception:  # noqa: BLE001
         keep = False
+    try:  # downloads are held back after YouTube's bot check (app/botpause.py): waiting is not the helper's fault
+        from . import botpause
+
+        held = botpause.waits(now)
+    except Exception:  # noqa: BLE001
+        held = False
     with SessionLocal() as s:
         for c in s.query(Clip).filter(Clip.status == "fetching", Clip.fetch_since.isnot(None),
                                       Clip.fetch_since < now - timedelta(hours=24)).all():
+            if held and (s.get(Project, c.project_id) is None or s.get(Project, c.project_id).mode != "original"):
+                continue  # its download is paused: it is fetched when YouTube lets the helper in again
             if keep:
                 p = s.get(Project, c.project_id)
                 if workers.any_recent("reel" if p is not None and p.mode == "original" else "source"):
@@ -127,6 +135,8 @@ def sweep_stale():
             c.tts_pending = None
             c.error = "The helper PC did not make the voice-over in time. Start the helper and press Make voice again."
         for p in s.query(Project).filter(Project.analysis_pending.is_(True)).all():
+            if held:
+                continue  # replays / comments are read from YouTube too: they wait with the downloads
             if (p.analysis_since or p.created_at) < now - timedelta(hours=6):
                 p.analysis_pending = False  # continue without the helper's analysis
                 if p.quick:  # only Quick uploads keep this flag; autopilot videos have no quick state
@@ -547,6 +557,7 @@ def start():
     #   retitle_due          "Hook titles for videos already on YouTube" (and "Hook titles"; 20 a day, uploads first)
     #   pull_forward_due     no switch: only copies whose posts-per-day the Super Admin set (videos on YouTube to earlier slots)
     #   guard_due            "One topic per channel" (parks off-topic waiting clips; never more than 40% of a channel's line)
+    #   bot_requeue          no switch: clips that failed on YouTube's bot check come back, a few at a time (app/botpause.py)
     #   plan_due             "Popular videos only" (the floor's daily step) and "Plan fixes a shortfall by itself" (+ the
     #                        account's own on/off on the Plan card); both checked inside plan.due
     #   long_due             "Long videos" (and the account's own on/off in My channels; the upload also waits while it is off)
@@ -660,6 +671,9 @@ def start():
     from .tuneups import pull_forward_due  # posts a day from today: scheduled videos to earlier free slots (uploads first)
     add(pull_forward_due, "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=19))
+    from .botpause import requeue_due as bot_requeue  # clips that failed on YouTube's bot check: back to be fetched, a few
+    add(bot_requeue, "interval", minutes=10, max_instances=1, coalesce=True,  # at a time, never while a pause runs
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=13))
     from .plan import plan_due  # the plan: the popularity floor's daily step + self-correction (acts once a day;
     add(plan_due, "interval", hours=1, max_instances=1, coalesce=True,  # both switches are checked inside)
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=21))

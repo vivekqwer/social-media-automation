@@ -878,11 +878,17 @@ def seg_failed(cid: int, error: str) -> bool:
     if lid is None:
         return False
 
+    from .botpause import is_bot
+
+    bot = is_bot(error)  # YouTube's bot check on the helper: not this segment's fault (main.worker_fail starts the pause)
+
     def fail(segs, lg):
         for y in segs:
             if y["cid"] == cid and y.get("state") == "want":
                 y["lease"] = None
-                if int(y.get("tries") or 0) >= 3 or "private" in error.lower() or "removed" in error.lower():
+                if bot:
+                    y["tries"] = max(0, int(y.get("tries") or 0) - 1)  # the try is given back
+                elif int(y.get("tries") or 0) >= 3 or "private" in error.lower() or "removed" in error.lower():
                     y["state"] = "gone"
     lg = _set_segs(lid, fail)
     if lg and not any(y.get("state") == "want" for y in lg["segs"]):

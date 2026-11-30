@@ -276,6 +276,13 @@ def classify(error) -> str | None:
     """'helper' / 'transient' for a reason worth trying again; None for everything else (it stays failed)."""
     e = str(error or "")
     low = e.lower()
+    try:  # YouTube's bot check on the helper: never tried again from here (app/botpause.py brings these back, gently)
+        from .botpause import is_bot
+
+        if is_bot(e):
+            return None
+    except Exception:  # noqa: BLE001
+        pass
     if HELPER_NOTE.lower() in low:
         return "helper"
     if any(w in low for w in NEVER):
@@ -560,6 +567,10 @@ def _retry_one(cid: int, kind: str, st: dict, now, it: dict) -> str | None:
             return "requeued"
         if c.pc_item_id or check_edit(p, c):
             return None  # a PC-folder video is never made on the server; a clip that breaks a rule stays failed
+        from . import botpause
+
+        if p.mode != "original" and botpause.waits(now):
+            return None  # its video must be downloaded and downloads are paused (YouTube's bot check): not counted as a try
         res = s.execute(update(Clip).where(Clip.id == cid, Clip.status == "failed")
                         .values(status="rendering", error=None, fetch_tries=0, job_lease=None, fetch_since=None))
         s.commit()

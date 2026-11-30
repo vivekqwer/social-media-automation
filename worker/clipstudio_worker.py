@@ -27,7 +27,7 @@ os.environ.setdefault("DATA_DIR", str(ROOT / "data" / "worker"))
 
 import httpx  # noqa: E402
 
-from app.ingest import download_section, friendly_error  # noqa: E402
+from app.ingest import download_section, friendly_error, is_bot_block  # noqa: E402
 from app.tts import synth  # noqa: E402
 from app.captions import fetch_track  # noqa: E402
 from app.hot import _comments_ytdlp, fetch_heatmap  # noqa: E402
@@ -51,7 +51,12 @@ MAX_BACKOFF = 300  # the server answers with an error: wait longer each time, up
 MAX_REREGISTER = 1800  # registering again keeps failing: wait longer each time, up to 30 minutes
 KEY_RETRY = 1800  # a key that could not be used (too many joins) is tried again after 30 minutes
 NET_PROBE = 30  # no connection (offline, asleep, Wi-Fi changed): look every 30 s and call the server as soon as it is back
-PARALLEL = 3  # video downloads at the same time (YouTube slows each single download down to about playing speed)
+PARALLEL = 1  # video downloads at the same time: ONE (30 Nov 2026: three at once + instant retries got this PC's address
+#               bot-checked by YouTube; a download is slow anyway, the server is what waits)
+DOWNLOAD_GAP = (5, 20)  # seconds of random wait between two downloads
+YT_HOLD_FIRST, YT_HOLD_MAX = 1800, 7200  # after YouTube's bot check this helper asks YouTube nothing for 30 min, doubling to 2 h
+# what the server is told for a job that was NOT tried because of that (it gives the try back and pauses the downloads)
+BOT_HELD = "YouTube is asking this PC to prove it is not a robot (bot check). Not asked again for now."
 UPDATE_EVERY = 600  # seconds between "is the server on newer code?" checks
 EXPECTED_ORIGIN = "github.com/vivekqwer/social-media-automation"  # only ever update from this repository
 EXIT_UPDATED, EXIT_ALREADY_RUNNING = 4, 5  # the launchers restart on 4 and stop on 5
@@ -345,8 +350,32 @@ def _post(url: str, headers: dict, tries: int = 3, **kw):
             time.sleep(10 * (i + 1))
 
 
+_YT_HOLD = {"until": 0.0, "n": 0}  # YouTube's bot check met by this helper: nothing is asked of YouTube until then
+
+
+def yt_held() -> bool:
+    return time.time() < _YT_HOLD["until"]
+
+
+def yt_blocked():
+    """YouTube answered with its bot check: never ask again at once (that only makes the block last longer)."""
+    _YT_HOLD["n"] += 1
+    wait = min(YT_HOLD_FIRST * 2 ** (_YT_HOLD["n"] - 1), YT_HOLD_MAX)
+    _YT_HOLD["until"] = time.time() + wait
+    log(f"YouTube is asking this PC to prove it is not a robot. Nothing is downloaded for {wait // 60} minutes "
+        "(the server pauses the downloads too). Videos already made keep going out. Nothing to do here.")
+
+
+def yt_fine():
+    if _YT_HOLD["n"]:
+        log("YouTube lets this PC download again.")
+    _YT_HOLD.update(until=0.0, n=0)
+
+
 def analyze(job: dict, headers: dict):
     pid, vid = job["project_id"], job["video_id"]
+    if yt_held():  # not asked: the server keeps the video waiting
+        return _tell_failed(pid, "analyze", BOT_HELD, headers)
     log(f"video {vid}: reading replays, comments and captions")
     try:
         heat = fetch_heatmap(vid)
@@ -365,6 +394,8 @@ def analyze(job: dict, headers: dict):
         log(f"video {vid}: {len(heat)} replay points, {len(comments)} comments, captions {'yes' if track else 'no'} -> {r.status_code}")
     except Exception as e:  # noqa: BLE001
         log(f"video {vid}: analysis failed: {str(e)[:150]}")
+        if is_bot_block(e):
+            yt_blocked()
         _tell_failed(pid, "analyze", str(e)[:300], headers)
 
 
@@ -803,11 +834,14 @@ def handle(job: dict, headers: dict):
             log(f"local AI failed: {str(e)[:150]}")
             return None
     cid = job["clip_id"]
+    if job["type"] == "source" and yt_held():  # after a bot check: no second attempt at once, for no clip
+        return _tell_failed(cid, "source", BOT_HELD, headers)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         try:
             if job["type"] == "source":
                 log(f"clip {cid}: downloading {job['video_id']} {job['start']:.0f}-{job['end']:.0f}s")
                 path = download_section(job["video_id"], job["start"], job["end"], pathlib.Path(d))
+                yt_fine()
                 if job.get("transcribe"):  # the video has no subtitles: write captions here (offline Whisper)
                     with _HEAVY:  # one at a time: it uses the whole processor
                         send_captions(job, path, headers)
@@ -831,6 +865,8 @@ def handle(job: dict, headers: dict):
                 log(f"clip {cid}: voice-over sent -> {r.status_code}")
         except Exception as e:  # noqa: BLE001
             log(f"clip {cid}: failed: {str(e)[:200]}")
+            if job["type"] == "source" and is_bot_block(e):
+                yt_blocked()
             _tell_failed(cid, job["type"], friendly_error(e), headers)
 
 
@@ -906,8 +942,9 @@ _HEAVY = threading.Lock()
 
 
 def handle_all(jobs: list, headers: dict):
-    """Video downloads run side by side (they wait on YouTube, not on this PC); everything else one after another."""
-    from concurrent.futures import ThreadPoolExecutor
+    """Video downloads one after another, with a short random wait between them (never several at once, never an
+    instant second try: that is what YouTube's bot check answers to); then everything else, one after another."""
+    import random
 
     def one(job):
         try:  # a job of another account (this is the central helper) carries the server's ticket: sent back with the result
@@ -918,12 +955,10 @@ def handle_all(jobs: list, headers: dict):
     downloads = [j for j in jobs if j.get("type") == "source"]
     others = [j for j in jobs if j.get("type") != "source" and j.get("type") not in SAVE_KINDS]
     others += sorted((j for j in jobs if j.get("type") in SAVE_KINDS), key=lambda j: SAVE_KINDS.index(j["type"]))  # last
-    if len(downloads) > 1:
-        with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
-            list(pool.map(one, downloads))
-    else:
-        for j in downloads:
-            one(j)
+    for i, j in enumerate(downloads):
+        if i and not yt_held():
+            time.sleep(random.uniform(*DOWNLOAD_GAP))
+        one(j)
     for j in others:
         one(j)
 
