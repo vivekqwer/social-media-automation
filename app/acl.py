@@ -367,6 +367,7 @@ ROUTES = [
     ("GET", "/api/plan", "plan.view", None),  # forecast of the line to the plan's last day (read-only)
     ("POST", "/api/plan", "plan.view", "Changed the plan (last day / fix by itself)"),  # plan.autofix inside for "auto"
     ("POST", "/api/plan/undo", "plan.autofix", "Switched off a source the plan had added"),
+    ("POST", "/api/plan/floor", "sources.popular", "Switched “popular videos only” on / off"),
     ("POST", "/api/admin/plan/floor", SUPER, "Changed the popularity floor for source videos"),
     ("GET", "/api/settings/short-clips", "clips.short", None),
     ("GET", "/api/settings/posts-per-day", SIGNED, None),

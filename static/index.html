@@ -1604,12 +1604,13 @@ async function loadPlan(){const card=$('#pl-card');if(!card)return;if(!can('plan
       +(c.doing||[]).map(x=>`<br>→ ${esc(x)}`).join('')+`</div>`}).join('')||'<div class="mut">Connect a YouTube channel first.</div>';
   const tv=away(r.turned_videos);if(tv)h+=`<div class="mut">Videos skipped before cutting (last 14 days): ${tv}.</div>`;
   const f=r.floor||{};
-  h+=`<div id="pl-floor" class="mut">`+(f.on?`Only popular videos are cut: at least ${plNum(f.views)} views or ${plNum(f.per_day)} views a day`+(f.level>0?' (lowered by itself so that enough videos pass)':'')+'.':'Popular-only is switched off: every video of your sources may be cut.')+`</div>`;
+  h+=`<div id="pl-floor" class="mut"><label class="row" style="gap:8px;display:inline-flex;margin-right:6px"><span class="switch"><input type="checkbox" id="pl-fl" ${f.on?'checked':''}><i></i></span></label>`+(f.on?`Only popular videos are cut: at least ${plNum(f.views)} views or ${plNum(f.per_day)} views a day`+(f.level>0?' (lowered by itself so that enough videos pass)':'')+'.':'Popular-only is switched off: every video of your sources may be cut.')+`</div>`;
   h+=`<div class="mut">Server space: ${r.disk_free_gb==null?'not known':r.disk_free_gb+' GB free'} (new clips wait below ${r.disk_min_gb} GB) · up to ${r.queue_cap} videos wait per channel · helper PC ${r.helper_online==null?'not known':r.helper_online?'online':'offline'}.</div>`;
   h+=`<label id="pl-auto-box" class="row" style="gap:8px;margin-top:8px"><span class="switch"><input type="checkbox" id="pl-auto" ${r.auto?'checked':''}><i></i></span>When clips run short for 3 days, switch on up to 2 new sources of my channel's own topic a day (each can be undone here)</label>`;
   if((r.added||[]).length)h+=`<div style="margin-top:6px"><b>Sources the plan switched on</b>`+r.added.map(a=>`<div class="row" style="gap:8px;justify-content:space-between"><span>${esc(a.name||a.query)} <span class="mut">— ${esc(a.why||'')}</span></span><button class="btn outline sm" data-plundo="${a.id}">Undo</button></div>`).join('')+`</div>`;
   if((r.notes||[]).length)h+=`<div class="mut" style="margin-top:6px;font-size:12px">${r.notes.map(esc).join(' ')}</div>`;
   $('#pl-body').innerHTML=h;
+  const pf=$('#pl-fl');if(pf)pf.onchange=()=>once(async()=>{await api('/api/plan/floor','POST',{on:pf.checked});toast(pf.checked?'Only popular videos are cut':'Every video of your sources may be cut');loadPlan()});
   const au=$('#pl-auto');if(au)au.onchange=()=>once(async()=>{await api('/api/plan','POST',{auto:au.checked});toast(au.checked?'The plan fixes a shortfall by itself':'Switched off: nothing is added by itself');loadPlan()});
   $$('[data-plundo]',$('#pl-body')).forEach(x=>x.onclick=()=>once(async()=>{if(!confirm('Switch this source off again? Nothing is deleted and clips already made stay. The plan will not add it again.'))return;
     await api('/api/plan/undo','POST',{source_id:+x.dataset.plundo});toast('Switched off');loadPlan()},x))}

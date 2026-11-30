@@ -746,6 +746,9 @@ def router():
     class UndoIn(BaseModel):
         source_id: int
 
+    class OwnFloorIn(BaseModel):
+        on: bool  # "only popular videos" for this account (its own on/off; the level moves by itself)
+
     class FloorIn(BaseModel):
         on: bool | None = None
         level: int | None = Field(None, ge=0, le=len(LEVELS) - 1)  # a level set by hand stays until auto is true again
@@ -773,6 +776,12 @@ def router():
             return undo(body.source_id)
         except ValueError as e:
             raise HTTPException(404, str(e))
+
+    @r.post("/api/plan/floor")
+    def plan_floor_own(body: OwnFloorIn):
+        """The account's own switch: cut only popular source videos, or every video of its sources."""
+        set_floor(on_=body.on)
+        return status()
 
     @r.post("/api/admin/plan/floor")
     def plan_floor(body: FloorIn):
