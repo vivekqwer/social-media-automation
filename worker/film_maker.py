@@ -613,8 +613,9 @@ def make(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, prog=None)
     if any(p.startswith("empty opener") or "black" in p for p in final_probs):
         raise RuntimeError("the finished film failed the check: " + "; ".join(final_probs))
     story = fp.story_export(script, timing, fmt, prompts=False)
+    (proj / "credits.md").write_text(fp.credits_md(photos, voice), encoding="utf-8")
     meta = {"script": script, "timing": {"total_duration": timing["total_duration"], "segments": timing["segments"]},
-            "photos": photos, "credits_md": fp.credits_md(photos), "voice": voice, "render_s": round(render_s, 1),
+            "photos": photos, "credits_md": fp.credits_md(photos, voice), "voice": voice, "render_s": round(render_s, 1),
             "total_s": round(time.time() - t_start, 1), "draft_s": round(t_draft - t_start, 1), "review": reviews,
             "structure": script.get("structure"), "story": story["story"], "size": size, "render_size": rsize,
             "frames": [str(p) for p in sorted((proj / "out" / "probe").glob("*.png"))]}
@@ -999,10 +1000,10 @@ def make_footage(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, pr
     for s in shots:
         src = sources.get(s["src"]) or {}
         secs["own" if src.get("own_clip") else "commons" if src.get("kind") == "video" else "photo"] += s["dur"]
-    (proj / "credits.md").write_text(fp.credits_md(used), encoding="utf-8")
+    (proj / "credits.md").write_text(fp.credits_md(used, voice), encoding="utf-8")
     story = fp.story_export(script, timing, fmt, prompts=True)
     meta = {"script": script, "timing": {"total_duration": timing["total_duration"], "segments": timing["segments"]},
-            "photos": used, "credits_md": fp.credits_md(used), "voice": voice, "render_s": times.get("render_s"),
+            "photos": used, "credits_md": fp.credits_md(used, voice), "voice": voice, "render_s": times.get("render_s"),
             "total_s": round(time.time() - t_start, 1), "times": times, "watch": watch, "style": "footage",
             "structure": script.get("structure"), "story": story["story"], "size": size, "render_size": rsize,
             "footage_s": {k: round(v, 1) for k, v in secs.items()}, "shots": len(shots)}

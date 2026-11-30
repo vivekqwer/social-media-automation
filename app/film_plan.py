@@ -1096,11 +1096,13 @@ def story_export(script: dict, timing: dict | None, fmt: str, prompts: bool = Tr
 
 
 # ---------------------------------------------------------------- credits
-def credits_md(photos: list[dict]) -> str:
+def credits_md(photos: list[dict], voice: str = "") -> str:
     rows = [f"| {p['id']} | {p.get('what', '')} | {p.get('credit', '')} | {p.get('license', '')} | {p.get('source', '')} |"
             for p in photos]
-    return ("# Image credits\n\n| ID | What | Credit | Licence | Source |\n|---|---|---|---|---|\n" + "\n".join(rows) + "\n\n"
-            "Voice: Microsoft Edge neural text-to-speech. Sound effects: synthesised in code (no samples). "
+    said = ("OmniVoice (k2-fsa, CC-BY-NC weights; the owner's own saved voice, non-commercial use)" if str(voice).startswith("omni:")
+            else "Microsoft Edge neural text-to-speech")
+    return ("# Footage and image credits\n\n| ID | What | Credit | Licence | Source |\n|---|---|---|---|---|\n" + "\n".join(rows) + "\n\n"
+            f"Voice: {said}. Sound effects: synthesised in code (no samples). "
             "Film engine: cinematic-skill by exploraX (MIT).\n")
 
 
