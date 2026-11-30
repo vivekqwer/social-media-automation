@@ -58,6 +58,9 @@ def ready() -> str:
         _maybe_install()
     elif not (_py_has("numpy") and _py_has("PIL") and _py_has("edge_tts")):
         v = "0:numpy, pillow or edge-tts missing"
+    elif not _py_has("uharfbuzz"):  # Devanagari words and captions are shaped with HarfBuzz
+        v = "0:uharfbuzz is not installed" + (" (installing...)" if _install_running() else "")
+        _maybe_install()
     else:
         v = "1"
     _READY.update(at=time.time(), v=v)
@@ -65,6 +68,17 @@ def ready() -> str:
 
 
 _inst_thread = [None]
+
+
+def ready_header(token: str | None) -> str:
+    """The x-worker-film value: ready() plus ";omni=<voices>" when this PC has the owner's saved voices AND this is the
+    owner's helper (never a customer's: the voices are CC-BY-NC)."""
+    v = ready()
+    if v == "1" and owner_token({"x-worker-token": token or ""}):
+        have = omni_available()
+        if have:
+            v += ";omni=" + ",".join(have)
+    return v
 
 
 def _install_running() -> bool:
@@ -79,7 +93,7 @@ def _maybe_install():
     _INSTALL["at"] = time.time()
 
     def go():
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--only-binary=:all:", "skia-python>=87.6"],
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--only-binary=:all:", "skia-python>=87.6", "uharfbuzz>=0.40"],
                        capture_output=True, timeout=1800, **({"creationflags": 0x08000000} if os.name == "nt" else {}))
         _READY["at"] = 0.0
 
@@ -317,8 +331,18 @@ def make_voice(script: dict, voice: str, proj: pathlib.Path, ffmpeg: str, log) -
     trim = ("silenceremove=start_periods=1:start_silence=0:start_threshold=-50dB,areverse,"
             "silenceremove=start_periods=1:start_silence=0:start_threshold=-50dB,areverse")
     durs, parts = [], []
+    omni = None
+    if voice.startswith("omni:"):  # the owner's saved voice: one model load, one take per line (worker/omni_lines.py)
+        omni = omni_lines([x["text"] for x in script["lines"]], voice[5:], adir / "omni", log)
     for i, x in enumerate(script["lines"], 1):
         mp3, wav = adir / f"seg{i:02d}.mp3", adir / f"seg{i:02d}.wav"
+        if omni is not None:
+            subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(omni[i - 1]), "-af", trim, "-ar", "48000", "-ac", "1", str(wav)],
+                           check=True, capture_output=True, **HIDE)
+            a, sr = _read_wav(wav)
+            durs.append(len(a) / sr)
+            parts.append(a)
+            continue
         for attempt in range(3):
             try:
                 asyncio.run(_say(x["text"], voice, str(mp3), "-3%"))
@@ -522,6 +546,8 @@ def make(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, prog=None)
     from app import film_plan as fp
 
     prog = prog or (lambda stage, pct=None: None)
+    if job.get("style") == "footage":
+        return make_footage(job, work, ffmpeg, llm, log, prog)
     t_start = time.time()
     fmt = job.get("format") or "short"
     size = "x".join(map(str, fp.FORMATS[fmt]["size"]))
@@ -608,6 +634,349 @@ def _thumb_bytes(path: pathlib.Path) -> bytes:
     return b.getvalue()
 
 
+# ---------------------------------------------------------------- the footage film: real camera video underneath
+OMNI_STUDIO = pathlib.Path(os.environ.get("CLIPSTUDIO_VOICESTUDIO", r"D:\voicestudio"))
+OMNI_SCRIPT = pathlib.Path(__file__).with_name("omni_lines.py")
+MAX_VIDEO = 150 * 1024 * 1024
+
+
+def omni_available() -> list[str]:
+    """The owner's saved OmniVoice voices on this PC (D:\\voicestudio), or []. Their weights are CC-BY-NC: they are only
+    used for the owner's own channel (the server never offers them to a customer; run_voice() checks the token too)."""
+    try:
+        meta = json.loads((OMNI_STUDIO / "voices" / "voices.json").read_text(encoding="utf-8"))
+        py = OMNI_STUDIO / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        return [v for v in ("male_deep", "female_sweet") if v in meta and py.exists()]
+    except (OSError, ValueError):
+        return []
+
+
+def owner_token(headers: dict | None) -> bool:
+    """A customer's helper token starts with "t<number>." (app/workers.py tenant_of); the owner's does not."""
+    tok = str((headers or {}).get("x-worker-token") or "")
+    return bool(tok) and not re.match(r"^t\d{1,9}\.", tok)
+
+
+def omni_lines(texts: list[str], voice: str, out: pathlib.Path, log, timeout: float | None = None) -> list[pathlib.Path]:
+    """One take per line in a saved voice (worker/omni_lines.py in the OmniVoice venv, one at a time)."""
+    out.mkdir(parents=True, exist_ok=True)
+    lj = out / "lines.json"
+    lj.write_text(json.dumps(texts, ensure_ascii=False), encoding="utf-8")
+    py = OMNI_STUDIO / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    env = {**os.environ, "HF_HOME": os.environ.get("HF_HOME", r"D:\DevCache\huggingface"), "PYTHONUTF8": "1"}
+    timeout = timeout or (1800 + 600 * len(texts))  # measured: 8-12 min per ~30 s of speech on a busy 2-core PC
+    t0 = time.time()
+    r = subprocess.run([str(py), str(OMNI_SCRIPT), "--studio", str(OMNI_STUDIO), "--voice", voice, "--lines", str(lj),
+                        "--out", str(out)], capture_output=True, text=True, timeout=timeout, env=env, **HIDE)
+    files = [out / f"seg{i:02d}.wav" for i in range(1, len(texts) + 1)]
+    if r.returncode != 0 or not all(f.exists() for f in files):
+        raise RuntimeError("the saved voice could not be made: " + (r.stderr or r.stdout or "")[-300:])
+    log(f"film: voice {voice} (OmniVoice) for {len(texts)} lines in {time.time() - t0:.0f}s")
+    return files
+
+
+def search_commons_videos(query: str, limit: int = 10) -> list[dict]:
+    """Free-licence videos on Wikimedia Commons (the skill's licence rule), with a transcode near 720p."""
+    fc = _commons()
+    for attempt in range(3):
+        r = fc.api(action="query", generator="search", gsrsearch=f"{query} filetype:video", gsrnamespace=6, gsrlimit=limit,
+                   prop="videoinfo", viprop="url|size|mime|extmetadata|derivatives")
+        if not r.get("error"):
+            break
+        time.sleep(5 * (attempt + 1))
+    time.sleep(0.4)
+    out = []
+    for p in sorted((r.get("query") or {}).get("pages", []), key=lambda p: p.get("index", 0)):
+        vi = (p.get("videoinfo") or [{}])[0]
+        md = vi.get("extmetadata", {})
+        g = lambda k: fc.text(md.get(k, {}).get("value", ""))  # noqa: E731
+        lic = g("LicenseShortName") or g("UsageTerms")
+        if not free_licence(lic) or BAD_TITLE.search(p.get("title") or ""):
+            continue
+        ders = [d for d in vi.get("derivatives") or [] if str(d.get("src", "")).startswith("https://") and
+                ("webm" in str(d.get("type")) or "mp4" in str(d.get("type"))) and 300 <= int(d.get("height") or 0) <= 1080]
+        if not ders:
+            continue
+        d = min(ders, key=lambda d: abs(int(d.get("height") or 0) - 720))
+        dur = float(vi.get("duration") or 0)
+        if dur and not 3 <= dur <= 900:
+            continue
+        out.append({"title": p.get("title"), "url": d["src"], "source": vi.get("descriptionurl"), "license": lic,
+                    "license_url": g("LicenseUrl"), "credit": (g("Artist") or g("Credit") or "unknown author")[:160],
+                    "dur": dur, "what": (p.get("title") or "")[5:].rsplit(".", 1)[0][:80]})
+    return out
+
+
+def _duration(path: pathlib.Path, ffmpeg: str) -> float:
+    r = subprocess.run([ffmpeg, "-i", str(path)], capture_output=True, text=True, **HIDE)
+    m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr or "")
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
+
+
+def gather_footage(script: dict, job: dict, proj: pathlib.Path, ffmpeg: str, log, prog) -> list[dict]:
+    """Real food footage for the film: sections of the channel's own licensed source videos about the dish (downloaded
+    here, credited like the clip) and free-licence Commons videos (credited); photos only fill what is missing."""
+    from app import film_plan as fp
+
+    fdir = proj / "footage"
+    fdir.mkdir(parents=True, exist_ok=True)
+    out = []
+    refs = sorted(job.get("footage") or [], key=lambda x: not x.get("dish_match"))[:4]
+    for i, ref in enumerate(refs):
+        prog(f"downloading footage {i + 1} of {len(refs)} (your licensed clips)")
+        try:
+            from app.ingest import download_section
+
+            p = download_section(ref["video_id"], float(ref["start"]), float(ref["end"]), fdir / f"own{i}")
+            d = _duration(p, ffmpeg)
+            if d >= 2.0:
+                out.append({"id": f"own{i}", "kind": "video", "path": str(p), "dur": max(0.0, d - 0.6), "skip": 0.5,
+                            "dish_match": bool(ref.get("dish_match")), "own_clip": True, "credit": ref.get("credit", ""),
+                            "license": ref.get("license", ""), "source": ref.get("source", ""), "what": ref.get("what", "")})
+        except Exception as e:  # noqa: BLE001
+            log(f"film: own footage {ref.get('video_id')} not downloaded ({str(e)[:100]})")
+    dish = fp.dish_of(script.get("topic") or job.get("topic", "")) or job.get("dish") or ""
+    queries = [q for q in dict.fromkeys([dish, f"{dish} food" if dish else "", "Indian street food"]) if q]
+    got = 0
+    for q in queries:
+        if got >= 3:
+            break
+        try:
+            vids = search_commons_videos(q)
+        except Exception as e:  # noqa: BLE001
+            log(f"film: Commons video search '{q}' failed ({str(e)[:80]})")
+            continue
+        for v in vids:
+            if got >= 3 or any(x.get("title") == v["title"] for x in out):
+                continue
+            prog(f"downloading Commons footage {got + 1}")
+            dest = fdir / f"cv{got}.webm"
+            try:
+                _download_big(v["url"], dest)
+                d = _duration(dest, ffmpeg)
+            except Exception as e:  # noqa: BLE001
+                log(f"film: Commons video not used ({str(e)[:80]})")
+                continue
+            if d < 2.0:
+                continue
+            out.append({"id": f"cv{got}", "kind": "video", "path": str(dest), "dur": d, "skip": 0.0, "title": v["title"],
+                        "dish_match": bool(dish) and dish.split()[0] in (v["title"] or "").lower(), "credit": v["credit"],
+                        "license": v["license"], "license_url": v.get("license_url", ""), "source": v["source"], "what": v["what"]})
+            got += 1
+    return out
+
+
+def _download_big(url: str, dest: pathlib.Path):
+    import httpx
+    from urllib.parse import urlparse
+
+    host = urlparse(url).hostname or ""
+    if not (url.startswith("https://") and host.endswith(".wikimedia.org")):
+        raise RuntimeError(f"refused to download from {host}")
+    fc = _commons()
+    with httpx.stream("GET", url, headers={"User-Agent": fc.UA}, timeout=300, follow_redirects=False) as r:
+        r.raise_for_status()
+        size = 0
+        with open(dest, "wb") as f:
+            for chunk in r.iter_bytes(1 << 16):
+                size += len(chunk)
+                if size > MAX_VIDEO:
+                    raise RuntimeError("video too large")
+                f.write(chunk)
+
+
+def build_base(shots: list[dict], sources: dict, size: str, proj: pathlib.Path, ffmpeg: str, prog) -> pathlib.Path:
+    """The picture: one short shot after another (a cut every 2-3 s), each the real footage cover-cropped to the frame
+    with a slow pan (photos: a slow push-in), joined without encoding again. No fade to black anywhere."""
+    W, H = map(int, size.split("x"))
+    sdir = proj / "out" / "shots"
+    sdir.mkdir(parents=True, exist_ok=True)
+    files = []
+    for k, sh in enumerate(shots):
+        if k % 4 == 0:
+            prog(f"cutting the footage ({k + 1} of {len(shots)} shots)")
+        src = sources.get(sh["src"])
+        d = sh["dur"]
+        out = sdir / f"s{k:03d}.mp4"
+        left = k % 2 == 0
+        pan = f"x='(iw-ow)*min(1,t/{d:.3f})'" if left else f"x='(iw-ow)*(1-min(1,t/{d:.3f}))'"
+        if src is None or src["kind"] == "none":
+            cmd = [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c=0x1a1410:s={W}x{H}:r=30", "-t", f"{d:.3f}"]
+            vf = "format=yuv420p"
+        elif src["kind"] == "photo":
+            cmd = [ffmpeg, "-y", "-v", "error", "-loop", "1", "-t", f"{d:.3f}", "-i", src["path"]]
+            vf = f"scale={int(W * 1.12)}:{int(H * 1.12)}:force_original_aspect_ratio=increase,crop={W}:{H}:{pan}:y='(ih-oh)/2'"
+        else:
+            start = float(src.get("skip") or 0) + float(sh["start"])
+            loop = ["-stream_loop", "-1"] if sh.get("loop") else []
+            cmd = [ffmpeg, "-y", "-v", "error", *loop, "-ss", f"{start:.3f}", "-t", f"{d:.3f}", "-i", src["path"]]
+            vf = f"scale={int(W * 1.08)}:{int(H * 1.08)}:force_original_aspect_ratio=increase,crop={W}:{H}:{pan}:y='(ih-oh)/2'"
+        cmd += ["-an", "-vf", vf + ",setsar=1,fps=30,format=yuv420p", "-t", f"{d:.3f}", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "19", "-g", "30", "-r", "30", str(out)]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, **HIDE)
+        if r.returncode != 0 or not out.exists():
+            raise RuntimeError("a shot could not be cut: " + (r.stderr or "")[-300:])
+        files.append(out)
+    lst = sdir / "list.txt"
+    lst.write_text("".join(f"file '{f.as_posix()}'\n" for f in files), encoding="utf-8")
+    base = proj / "out" / "base.mp4"
+    subprocess.run([ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(base)],
+                   check=True, capture_output=True, **HIDE)
+    return base
+
+
+def thumb_candidates(shots: list[dict], sources: dict, proj: pathlib.Path, ffmpeg: str, n: int = 3) -> list[dict]:
+    """Up to three sharp, colourful frames of real food (full resolution, from the footage itself, never a title card;
+    photos only when the footage has fewer): the thumbnail's picture choices."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    tdir = proj / "out" / "thumbs"
+    tdir.mkdir(parents=True, exist_ok=True)
+    scored, seen = [], set()
+    for k, sh in enumerate(shots):
+        src = sources.get(sh["src"])
+        if src is None or src["kind"] == "none" or (src["id"], int(sh["start"] // 4)) in seen:
+            continue
+        seen.add((src["id"], int(sh["start"] // 4)))
+        p = tdir / f"cand{k:03d}.jpg"
+        if src["kind"] == "photo":
+            Image.open(src["path"]).convert("RGB").save(p, quality=92)
+        else:
+            t = float(src.get("skip") or 0) + float(sh["start"]) + sh["dur"] / 2
+            subprocess.run([ffmpeg, "-y", "-v", "error", "-ss", f"{t:.2f}", "-i", src["path"], "-frames:v", "1", "-q:v", "2", str(p)],
+                           capture_output=True, **HIDE)
+        if not p.exists():
+            continue
+        im = Image.open(p).convert("RGB")
+        g = np.asarray(im.convert("L").resize((320, int(320 * im.height / max(1, im.width)))), np.float32)
+        sharp = float(np.asarray(Image.fromarray(g.astype(np.uint8)).filter(ImageFilter.FIND_EDGES), np.float32).var())
+        score = sharp * (1.0 + _colourful(p) / 60.0) * (1.4 if src["kind"] == "video" else 1.0) * (1.2 if src.get("dish_match") else 1.0)
+        scored.append((score, src["id"], p, src))
+    scored.sort(key=lambda x: -x[0])
+    out, used = [], set()
+    for score, sid, p, src in scored:
+        if sid in used and len({x[1] for x in scored}) > len(used):
+            continue
+        used.add(sid)
+        q = tdir / f"t{len(out)}.jpg"
+        im = Image.open(p).convert("RGB")
+        im.thumbnail((1920, 1920))
+        im.save(q, quality=90)
+        out.append({"file": q, "source": src.get("source", ""), "credit": src.get("credit", ""), "kind": src["kind"]})
+        if len(out) >= n:
+            break
+    return out
+
+
+def make_footage(job: dict, work: pathlib.Path, ffmpeg: str, llm: tuple, log, prog) -> dict:
+    """A story film over real footage: script -> voice (one take per line) -> footage (own licensed clips, Commons
+    videos; photos only for gaps) -> shots (a cut every 2-3 s) -> overlay (hook, words, map, captions, payoff card) ->
+    sound -> one encode. The "interesting to watch" check runs on the plan before anything is rendered."""
+    from app import film_plan as fp
+
+    t_start, times = time.time(), {}
+    fmt = job.get("format") or "short"
+    size = "x".join(map(str, fp.FORMATS[fmt]["size"]))
+    rsize = render_size(fmt)
+    lang = job.get("lang") or "en"
+    voice = job.get("voice") or fp.VOICES.get(lang, fp.VOICES["en"])
+    headers = job.get("_headers") or {}
+    if voice.startswith("omni:") and not (owner_token(headers) and voice[5:] in omni_available()):
+        log("film: the saved voices are only for the owner's own channel on this PC: using the standard voice")
+        voice = fp.VOICES.get(lang, fp.VOICES["en"])  # (the server never asks a customer's helper for them)
+    env = {**os.environ, "PATH": str(ffmpeg_dir(ffmpeg)) + os.pathsep + os.environ.get("PATH", ""), "PYTHONUTF8": "1"}
+    owner = isinstance(job.get("script"), dict) and job["script"].get("lines")
+    proj = work / "film"
+    shutil.rmtree(proj, ignore_errors=True)
+    proj.mkdir(parents=True)
+    watch, script = [], None
+    for attempt in range(1 if owner else 2):
+        if owner:
+            script = fp.annotate({**job["script"], "topic": job["script"].get("topic") or job.get("topic", "")})
+        else:
+            prog("writing the story")
+            t = time.time()
+            script = write_script(job, llm[0], llm[1], llm[2], log, avoid_ai=attempt > 0)
+            times["script_s"] = round(time.time() - t, 1)
+        script = fp.ensure_loop(script)
+        watch = fp.watch_check(script)
+        if all(r["ok"] for r in watch):
+            break
+        log("film: watch check: " + "; ".join(r["rule"] for r in watch if not r["ok"]) + (" - new script" if not owner else ""))
+    prog("making the voice")
+    t = time.time()
+    timing = make_voice(script, voice, proj, ffmpeg, log)
+    times["voice_s"] = round(time.time() - t, 1)
+    t = time.time()
+    sources_l = gather_footage(script, job, proj, ffmpeg, log, prog)
+    prog("finding photos for the gaps")
+    photos, has_map = gather_photos(script, proj, {**job, "frames": []}, job.get("_server", ""), headers, log)
+    photo_src = [{"id": p["id"], "kind": "photo", "path": str(proj / "assets" / "photos" / p["file"]), "dur": 999, **p}
+                 for p in photos if p["id"] != "MAP"]
+    times["footage_s"] = round(time.time() - t, 1)
+    shots = fp.assign_footage(timing, sources_l + photo_src, max_shot=2.6)
+    sources = {s["id"]: s for s in sources_l + photo_src}
+    plan = fp.footage_plan(script, timing, fmt, has_map=has_map)
+    cuts = [sum(x["dur"] for x in shots[:i]) for i in range(1, len(shots))] + [it["t_in"] for it in plan["items"]]
+    watch = fp.watch_check(script, timing, cuts, fade_out=0.0)
+    (proj / "overlay.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+    t = time.time()
+    base = build_base(shots, sources, rsize, proj, ffmpeg, prog)
+    times["shots_s"] = round(time.time() - t, 1)
+    # sound: the plan's cues (a whoosh on every cut of a line, the words landing) + the voice
+    cues = [{"type": c["kind"], "t": c["t"], "gain": c.get("gain", 0.5), **({"dur": c["dur"]} if "dur" in c else {})} for c in plan["cues"]]
+    (proj / "sfx_cues.json").write_text(json.dumps({"duration": timing["total_duration"], "cues": cues, "room_tone": []}), encoding="utf-8")
+    prog("sound effects and mix")
+    t = time.time()
+    _run([sys.executable, str(SCRIPTS / "build_sfx.py"), "--project", str(proj)], 900, env)
+    _run([sys.executable, str(SCRIPTS / "mix_soundtrack.py"), "--project", str(proj), "--lufs", "-14", "--sfx-db", "-10",
+          "--fade-out", "0.01"], 900, env)
+    times["sound_s"] = round(time.time() - t, 1)
+    out = proj / "out" / "film.mp4"
+    prog("rendering on the PC 0%", 0)
+    t = time.time()
+    render_with_progress([sys.executable, str(RENDER), "--project", str(proj), "--ffmpeg", ffmpeg, "--footage", str(base),
+                          "--plan", str(proj / "overlay.json"), "--size", size, "--render-size", rsize, "--out", str(out),
+                          "--audio", "audio/mix.m4a"], proj, int(timing["total_duration"] * 30), prog, 6 * 3600)
+    times["render_s"] = round(time.time() - t, 1)
+    chk = []
+    for k, tt in enumerate((0.0, 1.0, max(0.0, timing["total_duration"] / 2), timing["total_duration"] - 0.2)):
+        p = proj / "out" / f"final_{k}.png"
+        subprocess.run([ffmpeg, "-y", "-v", "error", "-ss", f"{tt:.2f}", "-i", str(out), "-frames:v", "1", str(p)], capture_output=True, **HIDE)
+        if p.exists():
+            chk.append(p)
+    change, black = frame_checks(chk[:3]) if len(chk) >= 2 else (None, None)
+    watch.append({"rule": "the first second moves", "ok": change is None or change >= 4.0, "why": f"change {change or 0:.1f}"})
+    if black and black > 0.5:
+        raise RuntimeError("the finished film is mostly black")
+    thumbs = thumb_candidates(shots, sources, proj, ffmpeg)
+    used = []
+    for sid in dict.fromkeys(s["src"] for s in shots):
+        s = sources.get(sid)
+        if s is None:
+            continue
+        used.append({"id": sid, "what": s.get("what") or s.get("title", ""), "credit": s.get("credit", ""), "license": s.get("license", ""),
+                     "license_url": s.get("license_url", ""), "source": s.get("source", ""), "own_clip": bool(s.get("own_clip")),
+                     "kind": s["kind"]})
+    if has_map and any(it["kind"] == "map" for it in plan["items"]):
+        used += [p for p in photos if p["id"] == "MAP"]
+    secs = {"own": 0.0, "commons": 0.0, "photo": 0.0}
+    for s in shots:
+        src = sources.get(s["src"]) or {}
+        secs["own" if src.get("own_clip") else "commons" if src.get("kind") == "video" else "photo"] += s["dur"]
+    (proj / "credits.md").write_text(fp.credits_md(used), encoding="utf-8")
+    story = fp.story_export(script, timing, fmt, prompts=True)
+    meta = {"script": script, "timing": {"total_duration": timing["total_duration"], "segments": timing["segments"]},
+            "photos": used, "credits_md": fp.credits_md(used), "voice": voice, "render_s": times.get("render_s"),
+            "total_s": round(time.time() - t_start, 1), "times": times, "watch": watch, "style": "footage",
+            "structure": script.get("structure"), "story": story["story"], "size": size, "render_size": rsize,
+            "footage_s": {k: round(v, 1) for k, v in secs.items()}, "shots": len(shots)}
+    log(f"film: made in {meta['total_s']:.0f}s ({times}); footage own {secs['own']:.0f}s, Commons {secs['commons']:.0f}s, "
+        f"photos {secs['photo']:.0f}s")
+    return {"video": out, "meta": meta, "project": proj, "thumbs": thumbs}
+
+
 def write_story(job: dict, work: pathlib.Path, llm: tuple, log, prog=None) -> dict:
     """The story stage: the script, up to 3 free photo choices per line (small previews), a voice sample of the first
     lines. Returns {"meta", "pics": {name: bytes}}."""
@@ -615,7 +984,9 @@ def write_story(job: dict, work: pathlib.Path, llm: tuple, log, prog=None) -> di
 
     prog = prog or (lambda stage, pct=None: None)
     prog("writing the story")
-    script = write_script(job, llm[0], llm[1], llm[2], log)
+    script = fp.ensure_loop(write_script(job, llm[0], llm[1], llm[2], log))
+    if not all(r["ok"] for r in fp.watch_check(script)):  # not interesting enough to watch: one new script
+        script = fp.ensure_loop(write_script(job, llm[0], llm[1], llm[2], log, avoid_ai=script.get("source") == "ai"))
     work.mkdir(parents=True, exist_ok=True)
     prog("finding photos")
     dish = fp.dish_of(script.get("topic") or job.get("topic", "")) or job.get("topic", "")
@@ -668,7 +1039,7 @@ def write_story(job: dict, work: pathlib.Path, llm: tuple, log, prog=None) -> di
         pics["voice.mp3"] = (work / "voice.mp3").read_bytes()
     except Exception as e:  # noqa: BLE001
         log(f"film: voice sample skipped ({str(e)[:80]})")
-    return {"meta": {"script": script, "candidates": cands, "choice": choice}, "pics": pics}
+    return {"meta": {"script": script, "candidates": cands, "choice": choice, "watch": fp.watch_check(script)}, "pics": pics}
 
 
 def run(job: dict, server: str, headers: dict, ffmpeg: str, llm: tuple, data_dir: pathlib.Path, log, post, tell_failed):
@@ -708,9 +1079,22 @@ def run(job: dict, server: str, headers: dict, ffmpeg: str, llm: tuple, data_dir
         res = make({**job, "_server": server, "_headers": headers}, work, ffmpeg, llm, log, prog)
         prog("uploading the film to the server", 100)
         meta = {k: v for k, v in res["meta"].items() if k != "frames"}
-        with open(res["video"], "rb") as f:
-            r = post(f"{server}/api/worker/film/{cid}", headers, timeout=1800,
-                     files={"file": ("film.mp4", f, "video/mp4")}, data={"meta": json.dumps(meta, ensure_ascii=False)})
+        meta["thumbs"] = [{k: v for k, v in x.items() if k != "file"} for x in res.get("thumbs") or []]
+        files = [("file", ("film.mp4", res["video"].read_bytes(), "video/mp4"))]
+        files += [("thumbs", (f"t{i}.jpg", x["file"].read_bytes(), "image/jpeg")) for i, x in enumerate(res.get("thumbs") or [])]
+        r = None
+        for i in range(3):
+            try:
+                r = httpx.post(f"{server}/api/worker/film/{cid}", headers=headers, timeout=1800, files=files,
+                               data={"meta": json.dumps(meta, ensure_ascii=False)})
+                if r.status_code < 500:
+                    break
+            except httpx.TransportError:
+                if i == 2:
+                    raise
+            time.sleep(15 * (i + 1))
+        if r is not None and r.status_code >= 400:
+            raise RuntimeError(f"the server refused the film ({r.status_code}): {r.text[:200]}")
         log(f"film {cid}: sent ({res['video'].stat().st_size // 1024} KB) -> {r.status_code}")
     except Exception as e:  # noqa: BLE001
         log(f"film {cid}: failed: {str(e)[:200]}")

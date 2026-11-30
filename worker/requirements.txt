@@ -8,3 +8,5 @@ faster-whisper>=1.1
 # (the helper still starts with what it had); film_maker then retries "pip install skia-python" alone every 12 hours
 # and the card says "skia-python is not installed" until it works.
 skia-python>=87.6; python_version >= "3.9" and (platform_machine == "AMD64" or platform_machine == "x86_64" or platform_machine == "arm64" or platform_machine == "aarch64")
+# Devanagari on screen (film_overlay.py shapes text with HarfBuzz); ready-made wheels for 64-bit Windows / macOS / Linux
+uharfbuzz>=0.40; python_version >= "3.9" and (platform_machine == "AMD64" or platform_machine == "x86_64" or platform_machine == "arm64" or platform_machine == "aarch64")

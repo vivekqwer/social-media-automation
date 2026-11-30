@@ -28,6 +28,7 @@ synthesised sound effects, burned-in captions. No paid service anywhere.
 """
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -49,8 +50,14 @@ STATE_KEY = "films_state"  # {"last_structure", "last": {...}, "helper": {"v", "
 TOPICS_KEY = "films_topics"  # [{"topic", "dish", "at", "cid"}]
 MODE = "film"
 IST = timezone(timedelta(hours=5, minutes=30))
-DEFAULTS = {"on": True, "shorts_per_week": 3, "long_per_month": 2, "lang": "auto", "voice": "", "dest_id": 0,
-            "hour": 19, "long_hour": 12, "ask_typed": True, "ask_auto": False}
+DEFAULTS = {"on": True, "shorts_per_week": 3, "per_day": 2, "long_per_month": 2, "lang": "auto", "voice": "", "dest_id": 0,
+            "hour": 19, "hour2": 13, "long_hour": 12, "ask_typed": True, "ask_auto": False, "voice_mode": "alternate"}
+QUEUE_KEY = "films_queue"  # the owner's upcoming topics, in order (used before any automatic topic)
+DAY_BUDGET_S = int(os.getenv("FILMS_DAY_BUDGET_S") or 5 * 3600)  # helper time a day for films (voice + footage + render)
+# The owner's two saved voices (OmniVoice, D:\voicestudio on the owner's PC). The weights are CC-BY-NC: allowed only for
+# the owner's own, non-monetised channel. Never offered to a customer's copy, never in the helper's update ZIP; a helper
+# without D:\voicestudio (every customer's) keeps edge-tts. omni_allowed() is the one gate; helper_jobs re-checks it.
+OMNI_VOICES = ("male_deep", "female_sweet")
 REPEAT_DAYS = 90
 BUILD_AHEAD = timedelta(days=3)  # planned at most this long before its publish time
 MIN_AHEAD = timedelta(hours=8)  # ...and at least this long (the helper needs time)
@@ -99,15 +106,18 @@ def clean(v: dict) -> dict:
     voice = v.get("voice") if v.get("voice") in VOICES else ""
     return {"on": bool(v.get("on", True)), "shorts_per_week": num(v.get("shorts_per_week"), 0, 7, 3),
             "long_per_month": num(v.get("long_per_month"), 0, 4, 2),
-            "lang": v.get("lang") if v.get("lang") in ("auto", "en", "hinglish") else "auto", "voice": voice,
+            "lang": v.get("lang") if v.get("lang") in ("auto", "en", "hinglish", "hi") else "auto", "voice": voice,
             "dest_id": num(v.get("dest_id"), 0, 10 ** 9, 0), "hour": num(v.get("hour"), 0, 23, 19),
             "long_hour": num(v.get("long_hour"), 0, 23, 12), "ask_typed": bool(v.get("ask_typed", True)),
-            "ask_auto": bool(v.get("ask_auto", False))}
+            "ask_auto": bool(v.get("ask_auto", False)), "per_day": num(v.get("per_day"), 0, 2, 2),
+            "hour2": num(v.get("hour2"), 0, 23, 13),
+            "voice_mode": v.get("voice_mode") if v.get("voice_mode") in ("alternate", "edge") + OMNI_VOICES else "alternate"}
 
 
 def settings() -> dict:
     v = _load(KEY, {})
-    out = {**DEFAULTS, "on": _default_on()}
+    out = {**DEFAULTS, "on": _default_on(), "lang": "hi" if _default_on() else "auto",  # the owner's films are Hindi
+           "per_day": 2 if _default_on() else 1}
     out.update({k: v[k] for k in DEFAULTS if k in v})
     return clean(out)
 
@@ -182,7 +192,7 @@ def lang_for(s, did: int, cfg: dict) -> str:
     if cfg["lang"] in fp.LANGS:
         return cfg["lang"]
     d = s.get(Destination, did)
-    return "hinglish" if d is not None and d.title_lang in ("hinglish", "hi") else "en"
+    return "hi" if d is not None and d.title_lang in ("hinglish", "hi") else "en"  # Roman Hindi is mispronounced
 
 
 # ---------------------------------------------------------------- when
@@ -190,14 +200,12 @@ def targets(cfg: dict, fmt: str, now: datetime, until: timedelta, ahead: timedel
     """Publish times (naive UTC) of films of this format between now + ahead and now + until."""
     loc = now.replace(tzinfo=timezone.utc).astimezone(IST)
     out = []
-    if fmt == "short":
-        n = cfg["shorts_per_week"]
-        days = sorted({(1 + k * 7 // n) % 7 for k in range(n)}) if n else []
-        hour = cfg["hour"]
+    if fmt == "short":  # 0, 1 or 2 story Shorts every day (capped by the helper's daily time: per_day_now)
+        n = per_day_now(cfg)[0]
+        hours = [] if n <= 0 else [cfg["hour"]] if n == 1 else sorted({cfg["hour2"], cfg["hour"]})
         for k in range(until.days + 9):
-            day = (loc + timedelta(days=k)).replace(hour=hour, minute=0, second=0, microsecond=0)
-            if day.weekday() in days:
-                out.append(day)
+            for hour in hours:
+                out.append((loc + timedelta(days=k)).replace(hour=hour, minute=0, second=0, microsecond=0))
     else:
         m = cfg["long_per_month"]
         mdays = sorted({int(round(1 + (k + 0.5) * 28 / m)) for k in range(m)}) if m else []
@@ -211,6 +219,28 @@ def targets(cfg: dict, fmt: str, now: datetime, until: timedelta, ahead: timedel
         if now + ahead <= t <= now + until:
             res.append(t)
     return res
+
+
+def per_day_now(cfg: dict) -> tuple[int, str]:
+    """(story Shorts a day that fit, why fewer): the owner's setting, capped by the helper PC's daily time for films
+    (DAY_BUDGET_S) measured on the last three films (voice + footage + render; the weekly long video and the re-makes are
+    made on the server, not on the PC)."""
+    n = int(cfg.get("per_day", 0))
+    if n <= 0:
+        return 0, ""
+    try:
+        with SessionLocal() as s:
+            done = [float(c.kw["film"]["total_s"]) for c in films(s) if c.kw["film"].get("total_s")][-3:]
+    except Exception:  # noqa: BLE001
+        done = []
+    if not done:
+        return n, ""
+    avg = sum(done) / len(done)
+    fit = max(1, int(DAY_BUDGET_S // max(1.0, avg)))
+    if fit < n:
+        return fit, (f"{n} a day do not fit: a film takes about {round(avg / 60)} min on the helper PC "
+                     f"({round(DAY_BUDGET_S / 3600, 1)} h a day for films), so {fit} a day")
+    return n, ""
 
 
 def place(s, dest_id: int, target: datetime) -> dict:
@@ -252,9 +282,61 @@ def _trending_dishes() -> list[str]:
         return []
 
 
+def default_queue() -> list[str]:
+    """The owner's copy starts with the ten checked Hindi street food and sweet stories (app/film_seeds_hi.py)."""
+    from .film_seeds_hi import HI_ORDER, HI_SEEDS
+
+    return [HI_SEEDS[k]["topic"] for k in HI_ORDER] if _default_on() else []
+
+
+def queue() -> list[str]:
+    v = get_setting(QUEUE_KEY)
+    if v is None:
+        return default_queue()
+    try:
+        q = json.loads(v)
+    except ValueError:
+        return []
+    return [str(x)[:120] for x in q if isinstance(x, str) and x.strip()][:50] if isinstance(q, list) else []
+
+
+def queue_edit(action: str, topic: str = "", index: int = -1) -> list[str]:
+    q = queue()
+    topic = re.sub(r"\s+", " ", topic or "").strip()[:120]
+    if action == "add":
+        if len(topic) < 3:
+            raise ValueError("Type a food topic of 3-120 characters.")
+        if len(q) >= 50:
+            raise ValueError("The queue holds 50 topics at most.")
+        q.append(topic)
+    elif action in ("remove", "up", "down"):
+        if not 0 <= index < len(q):
+            raise ValueError("No such topic in the queue.")
+        if action == "remove":
+            q.pop(index)
+        elif action == "up" and index > 0:
+            q[index - 1], q[index] = q[index], q[index - 1]
+        elif action == "down" and index < len(q) - 1:
+            q[index + 1], q[index] = q[index], q[index + 1]
+    else:
+        raise ValueError("action: add, remove, up or down")
+    set_setting(QUEUE_KEY, json.dumps(q, ensure_ascii=False))
+    return q
+
+
+def _take_from_queue(topic: str):
+    q = queue()
+    if topic in q:
+        q.remove(topic)
+        set_setting(QUEUE_KEY, json.dumps(q, ensure_ascii=False))
+
+
 def pick_topic(now: datetime, avoid: set | None = None) -> dict | None:
-    """{"topic", "dish", "why"}: a trending dish first, then the seeded stories, then other dishes; never one used in
-    the last REPEAT_DAYS days (by topic and by dish)."""
+    """{"topic", "dish", "why"}: the owner's queue first (in order), then a trending dish, the seeded stories, other
+    dishes; an automatic topic is never one used in the last REPEAT_DAYS days (by topic and by dish)."""
+    for q in queue():
+        if fp.norm_topic(q) not in {fp.norm_topic(x) for x in (avoid or set())}:
+            return {"topic": q, "dish": fp.dish_of(q), "why": "your queue"}
     used = used_topics(now)
     bad_t = {fp.norm_topic(r.get("topic")) for r in used} | {fp.norm_topic(x) for x in (avoid or set())}
     bad_d = {r.get("dish") for r in used if r.get("dish")}
@@ -307,6 +389,43 @@ def _frames_for(s, dest_id: int, dish: str) -> list[dict]:
     return out
 
 
+def _footage_for(s, dest_id: int, dish: str, limit: int = 6) -> list[dict]:
+    """Sections of the channel's own licensed source videos (CC BY, or the creator's permission note): the real food
+    footage under a film. The helper downloads each section itself (the same download as a clip's) and credits it like
+    the clip. The dish's own videos first."""
+    from .longvideo import _licensed
+    from .metadata import LICENSE_LINE
+
+    out, seen = [], set()
+    rows = (s.query(Clip, Project).join(Project, Project.id == Clip.project_id)
+            .filter(Clip.destination_id == dest_id, Clip.status.in_(["queued", "rendered", "uploaded"]),
+                    Project.mode.in_(["cc", "permission"]), Project.video_id.isnot(None)).order_by(Clip.id.desc()).limit(300).all())
+    words = [w for w in (dish or "").split() if len(w) >= 3]
+
+    def match(p):
+        text = f"{p.title or ''} {' '.join(p.tags or [])}".lower()
+        return bool(words) and all(w in text for w in words)
+
+    rows.sort(key=lambda cp: 0 if match(cp[1]) else 1)
+    per_video: dict = {}
+    matched = sum(1 for _c, p in rows if match(p))
+    for c, p in rows:
+        if len(out) >= limit:
+            break
+        if not match(p) and matched >= 2:
+            break  # enough of the dish itself: never footage of another dish under this story
+        if (p.video_id, int(c.start or 0)) in seen or per_video.get(p.video_id, 0) >= 3 or not _licensed(p)                 or c.start is None or c.end is None:
+            continue
+        seen.add((p.video_id, int(c.start)))
+        per_video[p.video_id] = per_video.get(p.video_id, 0) + 1
+        link = f"https://youtu.be/{p.video_id}"
+        out.append({"clip": c.id, "video_id": p.video_id, "start": round(float(c.start), 2),
+                    "end": round(min(float(c.end), float(c.start) + 30), 2), "what": (p.title or "")[:80],
+                    "credit": f"{p.channel or 'the creator'} ({link})", "license": LICENSE_LINE.get(p.mode, "")[:160],
+                    "source": link, "dish_match": match(p)})
+    return out
+
+
 def plan(fmt: str, target: datetime | None, by: str = "timed", cfg: dict | None = None, topic_text: str = "",
          lang: str = "", ask: bool | None = None) -> dict:
     """Create a film. topic_text = the owner's own topic (else one is picked). ask = show the story and the finished
@@ -335,7 +454,7 @@ def plan(fmt: str, target: datetime | None, by: str = "timed", cfg: dict | None 
                 _note(skipped=f"Film for {_iso(target)[:10]} skipped: {placed['skipped']}", tried=_iso(now))
                 return {"skipped": placed["skipped"]}
         lang = lang if lang in fp.LANGS else lang_for(s, did, cfg)
-        voice = cfg["voice"] or fp.VOICES.get(lang, fp.VOICES["en"])
+        voice = pick_voice(cfg, lang)
         seed = fp.SEED_BY_KEY.get(topic["dish"]) or {}
         last = _state().get("last_structure")
         structure = fp.next_structure(last, seed.get("structure"), len(used_topics(now)))
@@ -355,11 +474,14 @@ def plan(fmt: str, target: datetime | None, by: str = "timed", cfg: dict | None 
                                               "last_structure": last, "target": _iso(target), "by": by, "at": _iso(now),
                                               "state": "story_wanted" if ask else "wanted", "ask": ask, "typed": typed,
                                               "tries": 0, "moved": placed.get("moved"),
-                                              "frames": _frames_for(s, did, topic["dish"])}})
+                                              "frames": _frames_for(s, did, topic["dish"]), "style": "footage",
+                                              "footage": _footage_for(s, did, topic["dish"])}})
         s.add(c)
         s.commit()
         cid = c.id
         _remember_topic(topic["topic"], topic["dish"], cid, now)
+        if topic.get("why") == "your queue":
+            _take_from_queue(topic["topic"])
         _note(last_structure=structure, skipped=None, planned={"cid": cid, "topic": topic["topic"], "format": fmt,
                                                                "publish": _iso(placed["slot"])})
     try:
@@ -459,16 +581,54 @@ def cancel_waiting(why: str) -> int:
 
 
 # ---------------------------------------------------------------- the helper PC
+def _is_owner() -> bool:
+    try:
+        from . import tenant
+
+        return tenant.current() == tenant.OWNER
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def omni_allowed() -> bool:
+    """The owner's OmniVoice voices may be used: ONLY in the owner's own copy (CC-BY-NC weights, a non-monetised channel),
+    and only when the owner's helper PC said it has them (D:\voicestudio)."""
+    return _is_owner() and bool((_state().get("helper") or {}).get("omni"))
+
+
+def omni_voices() -> list[str]:
+    return [v for v in ((_state().get("helper") or {}).get("omni") or []) if v in OMNI_VOICES] if omni_allowed() else []
+
+
+def pick_voice(cfg: dict, lang: str) -> str:
+    """omni:<voice> (the owner's saved voices, alternating by default) for Hindi films where allowed, else edge-tts."""
+    have = omni_voices()
+    if have and lang == "hi" and cfg.get("voice_mode") != "edge":
+        mode = cfg.get("voice_mode") or "alternate"
+        if mode in have:
+            return "omni:" + mode
+        last = _state().get("last_omni")
+        nxt = next((v for v in have if v != last), have[0])
+        _note(last_omni=nxt)
+        return "omni:" + nxt
+    return cfg["voice"] or fp.VOICES.get(lang, fp.VOICES["en"])
+
+
 def note_helper(v: str | None):
-    """What the helper said about films on its poll ("1" or "0:<why>"); written at most every 10 minutes."""
+    """What the helper said about films on its poll ("1[;omni=a,b]", "busy:<clip>" or "0:<why>"); written at most every
+    10 minutes. The voices it has are kept while it is busy."""
     if v is None:
         return
     v = v[:200]
     st = _state().get("helper") or {}
+    base, _, extra = v.partition(";")
+    omni = st.get("omni") or []
+    if not base.startswith("busy:"):
+        omni = [x for x in (extra[5:].split(",") if extra.startswith("omni=") else []) if x in OMNI_VOICES]
     at = _dt(st.get("at"))
-    if st.get("v") == v and at and utcnow() - at < timedelta(minutes=10):
+    if st.get("v") == base and st.get("omni", []) == omni and at and utcnow() - at < timedelta(minutes=10):
         return
-    _note(helper={"v": v, "at": _iso(utcnow())})
+    _note(helper={"v": base, "omni": omni, "at": _iso(utcnow())})
 
 
 def helper_ready() -> tuple[bool, str]:
@@ -487,6 +647,7 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
     Two stages: "story" (write the story, find photo choices, a voice sample: shown to the owner first when the film
     asks) and "make" (the video; with the owner's edited story and photo picks when there are some)."""
     note_helper(film_header)
+    film_header = (film_header or "").partition(";")[0] or None
     if film_header and film_header.startswith("busy:"):  # still making one: keep its lease, offer nothing else
         try:
             busy = int(film_header[5:])
@@ -524,8 +685,12 @@ def helper_jobs(now: datetime, wid: int, film_header: str | None) -> list[dict]:
             s.commit()
             frames = [{"url": f"/api/worker/film-frame/{c.id}/{i}", **{k: x[k] for k in ("what", "credit", "license", "source")}}
                       for i, x in enumerate(f.get("frames") or [])]
+            voice = f["voice"]
+            if str(voice).startswith("omni:") and not omni_allowed():  # the CC-BY-NC voices: the owner's copy only
+                voice = fp.VOICES.get(f["lang"], fp.VOICES["en"])
             job = {"type": "film", "stage": "story" if story else "make", "clip_id": c.id, "topic": f["topic"],
-                   "dish": f.get("dish"), "format": f["format"], "lang": f["lang"], "voice": f["voice"],
+                   "dish": f.get("dish"), "format": f["format"], "lang": f["lang"], "voice": voice,
+                   "style": f.get("style", "footage"), "footage": f.get("footage") or [],
                    "structure": f.get("structure"), "last_structure": f.get("last_structure"), "frames": frames,
                    "prefer_seed": not f.get("ask")}  # unchecked films use the hand-checked story of a seeded topic
             d = f.get("draft") or {}
@@ -644,7 +809,7 @@ def deliver_story(cid: int, meta_raw: str, files: dict) -> dict:
         words = sum(len(str(x.get("text", "")).split()) for x in lines)
         draft = {"script": {**script, "lines": lines}, "candidates": clean_c, "choice": choice,
                  "est": round(words / 2.5 + 0.32 * len(lines) + 2.7, 1), "voice_ok": (sd / "voice.mp3").exists(),
-                 "at": _iso(utcnow())}
+                 "at": _iso(utcnow()), "watch": fp.watch_check({**script, "lines": lines})}
         f.update(draft=draft, lease=None, state="review" if f.get("ask") else "wanted", tries=0,
                  progress={"stage": "story ready" if f.get("ask") else "story ready, making the video", "pct": None,
                            "at": _iso(utcnow())})
@@ -653,7 +818,7 @@ def deliver_story(cid: int, meta_raw: str, files: dict) -> dict:
         return {"ok": True, "state": f["state"]}
 
 
-def save_draft(cid: int, lines: list | None, choice: list | None, action: str) -> dict:
+def save_draft(cid: int, lines: list | None, choice: list | None, action: str, voice: str | None = None) -> dict:
     """The owner's edits of a story in review: line texts, photo picks (-1 = no photo); then make / rewrite / save."""
     with SessionLocal() as s:
         c = s.get(Clip, cid)
@@ -674,6 +839,7 @@ def save_draft(cid: int, lines: list | None, choice: list | None, action: str) -
             d["choice"] = (list(d.get("choice") or []) + [None] * len(new))[:len(new)]
             words = sum(len(x["text"].split()) for x in new)
             d["est"] = round(words / 2.5 + 0.32 * len(new) + 2.7, 1)
+            d["watch"] = fp.watch_check(d["script"])  # the "interesting to watch" check again, on the edited story
         if choice is not None:
             ch = list(d.get("choice") or [])
             cands = d.get("candidates") or []
@@ -686,6 +852,15 @@ def save_draft(cid: int, lines: list | None, choice: list | None, action: str) -
                 ch[i] = None if (k is None or k < 0) else (k if k < n else ch[i])
             d["choice"] = ch
         f["draft"] = d
+        if voice:  # the owner picks the voice for this film (the saved voices only where allowed)
+            from .tts import VOICES
+
+            if voice.startswith("omni:") and voice[5:] in omni_voices():
+                f["voice"] = voice
+            elif voice in VOICES:
+                f["voice"] = voice
+            else:
+                raise ValueError("That voice is not available here.")
         if action == "make":
             f.update(state="wanted", tries=0, lease=None, progress={"stage": "waiting for the helper PC", "pct": None, "at": _iso(utcnow())})
         elif action == "rewrite":
@@ -772,7 +947,8 @@ def frame_file(cid: int, n: int) -> Path | None:
 
 
 # ---------------------------------------------------------------- delivery
-TITLE_TAILS = {"en": [" 🤯", " 🍛", " 😱", " 👀", " 🔥"], "hinglish": [" 🤯", " 😋", " 😱", " 👀", " 🔥"]}
+TITLE_TAILS = {"en": [" 🤯", " 🍛", " 😱", " 👀", " 🔥"], "hinglish": [" 🤯", " 😋", " 😱", " 👀", " 🔥"],
+               "hi": [" 🤯", " 😋", " 😱", " 👀", " 🔥"]}
 
 
 def film_title(script: dict, topic: str, lang: str, cid: int) -> str:
@@ -839,11 +1015,44 @@ def check_photos(photos, frames: list | None = None) -> list[dict]:
         elif not re.search(r"public domain|^pd\b|^pd-|cc0|cc[- ]by(?!.*\bnc\b)(?!.*\bnd\b)", lic, re.I):
             raise Refused(f"photo {p.get('id')} has a licence that is not free ({lic or 'none'})")
         out.append({k: str(p.get(k) or "")[:300] for k in ("id", "what", "credit", "license", "license_url", "source")}
-                   | {"own_clip": own})
+                   | {"own_clip": own, "kind": "video" if p.get("kind") == "video" else "photo"})
     return out
 
 
-def deliver(cid: int, file, meta_raw: str) -> dict:
+def thumb_dir(cid: int) -> Path:
+    return Path(DATA_DIR) / "clips" / str(cid) / "thumbs"
+
+
+def _save_thumbs(cid: int, thumbs) -> int:
+    """The helper's three thumbnail pictures (frames of the real footage, or photos): kept as t0..t2.jpg."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    d = thumb_dir(cid)
+    d.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for data in (thumbs or [])[:3]:
+        if not data or len(data) > 6 * 1024 * 1024:
+            continue
+        try:
+            im = Image.open(BytesIO(data)).convert("RGB")
+        except Exception:  # noqa: BLE001  (not a picture)
+            continue
+        im.thumbnail((1920, 1920))
+        im.save(d / f"t{n}.jpg", quality=90)
+        n += 1
+    return n
+
+
+def thumb_words_default(script: dict, lang: str) -> str:
+    """2-4 big words for the thumbnail: the hook's words on screen (the opening question)."""
+    first = (script.get("lines") or [{}])[0]
+    words = (first.get("typed") or "").split() or (first.get("text") or "").split()[:4]
+    return " ".join(words[:4])[:40]
+
+
+def deliver(cid: int, file, meta_raw: str, thumbs: list | None = None) -> dict:
     from .ingest import stream_seconds
 
     try:
@@ -852,7 +1061,8 @@ def deliver(cid: int, file, meta_raw: str) -> dict:
         raise Refused("the film's details are not readable")
     with SessionLocal() as s:
         c0 = s.get(Clip, cid)
-        frames = (c0.kw.get("film") or {}).get("frames") if c0 is not None and isinstance(c0.kw, dict) else None
+        f0 = (c0.kw.get("film") or {}) if c0 is not None and isinstance(c0.kw, dict) else {}
+        frames = list(f0.get("frames") or []) + list(f0.get("footage") or [])
     photos = check_photos(meta.get("photos"), frames)
     script = meta.get("script") if isinstance(meta.get("script"), dict) else {}
     with SessionLocal() as s:
@@ -888,11 +1098,18 @@ def deliver(cid: int, file, meta_raw: str) -> dict:
         desc = film_description(script, photos, fmt, dish)
         tags = film_tags(dish or f["topic"], f["topic"])
         hook_text = ((script.get("lines") or [{}])[0].get("typed") or dish or f["topic"]).upper()[:60]
+        n_thumbs = _save_thumbs(cid, thumbs)
+        watch = [r for r in (meta.get("watch") or []) if isinstance(r, dict)][:12]
         f.update(state="approve" if f.get("ask") else "made", lease=None, made_at=_iso(utcnow()), photos=photos, script=script,
                  timing=meta.get("timing") if isinstance(meta.get("timing"), dict) else None,
                  structure=script.get("structure") or f.get("structure"), story=str(meta.get("story") or script.get("story") or "")[:500],
                  render_s=meta.get("render_s"), total_s=meta.get("total_s"), review=meta.get("review"), seconds=round(secs, 2),
-                 source=script.get("source"), size=meta.get("size"))
+                 source=script.get("source"), size=meta.get("size"), watch=watch,
+                 footage_s=meta.get("footage_s") if isinstance(meta.get("footage_s"), dict) else None,
+                 times=meta.get("times") if isinstance(meta.get("times"), dict) else None, shots=meta.get("shots"),
+                 thumb_n=n_thumbs, thumb_pick=0, thumb_words=thumb_words_default(script, lang), kw_done=False,
+                 thumb_credits=[{k: str(x.get(k) or "")[:300] for k in ("source", "credit", "kind")}
+                                for x in (meta.get("thumbs") or [])[:3] if isinstance(x, dict)])
         c.kw = {**c.kw, "film": f}
         c.end, c.title, c.description, c.tags, c.thumb_text = round(secs, 2), title, desc, tags, hook_text
         c.autoqueue = not f.get("ask")  # asked first: it waits as "rendered" for Upload / Discard
@@ -909,6 +1126,112 @@ def deliver(cid: int, file, meta_raw: str) -> dict:
 
     executor.submit(run_render, cid)  # by its usual name (the watchdog sees it); render.run_render comes to run() here
     return {"ok": True, "seconds": round(secs, 2)}
+
+
+def apply_keywords(s, c, p) -> None:
+    """Title, description and tags from the phrases people type in YouTube search (keywords.plan: the clip pipeline's
+    own choice of phrases, YouTube's suggestion list, no Data API quota), in the film's language. The title is the hook
+    style around the lead phrase; the chosen phrases are kept in Clip.kw (shown on the card)."""
+    from . import keywords as kwm
+    from .metadata import MAX_HASHTAGS, _cut, _fit_tags, tag_chars
+
+    f = dict(c.kw["film"])
+    script = f.get("script") or {}
+    lang = f.get("lang") or "en"
+    dish = f.get("dish") or fp.dish_of(f.get("topic", "")) or ""
+    base = f"{dish} history" if dish else (f.get("topic") or "")
+    plan = kwm.plan(base, tags=[t for t in [dish, f"{dish} history", f"{dish} story", "indian food history", "street food"] if t.strip()],
+                    hint=base, lang=lang if lang in kwm.LANGS else "en", depth="clip")
+    lead = (plan.get("lead") or "").strip()
+    hook = thumb_words_default(script, lang)
+    tails = TITLE_TAILS.get(lang, TITLE_TAILS["en"])
+    if lead:
+        small = {"in", "of", "ka", "ki", "ke", "the", "a", "and", "se"}
+        nice = " ".join(w.capitalize() if w.isascii() and (k == 0 or w.lower() not in small) else w
+                        for k, w in enumerate(lead.split()))
+        title = f"{nice} | {hook}" if hook and len(nice) + len(hook) + 3 <= 66 else nice
+        title = (title[:68] + tails[c.id % len(tails)]).strip()
+    else:
+        title = c.title or film_title(script, f.get("topic", ""), lang, c.id)
+    top = [x for x in (plan.get("top") or []) if x][:3]
+    lines = script.get("lines") or []
+    intro = (" · ".join(top) + "\n\n") if top else ""
+    shorts = (c.aspect == "9:16")
+    tag = re.sub(r"\W", "", (dish or "food").lower())
+    hashtags = list(dict.fromkeys((["shorts"] if shorts else []) + [h for h in (plan.get("hashtags") or [])][:3]
+                                  + ["indianfood", "foodhistory", tag]))[:MAX_HASHTAGS]
+    body = " ".join(x["text"] for x in lines[:3])
+    desc = _cut((intro + body + "\n\n" + " ".join("#" + h for h in hashtags) + "\n\n"
+                 + fp.description_credits(f.get("photos") or []) + "\n\nNarration: a text-to-speech voice. Sound effects made in code; "
+                 "no music. Footage and photos: the creators credited above (free licences or their permission).").strip(), 4900)
+    ranked = [i["k"] for i in plan.get("items") or []]
+    tags = _fit_tags(ranked, [])
+    for x in film_tags(dish or f.get("topic", ""), f.get("topic", "")):
+        if x.lower() not in {y.lower() for y in tags} and tag_chars(tags + [x]) <= 480:
+            tags.append(x)
+    c.title, c.description, c.tags = title[:100], desc, tags
+    p.title, p.description, p.tags = c.title, desc, tags
+    f["kw_done"] = True
+    c.kw = {**c.kw, **{k: plan.get(k) for k in ("at", "lead", "top", "hashtags", "items", "net", "topic") if k in plan},
+            "lang": lang, "film": f}
+
+
+def film_thumb(c, p, pick: int | None = None, words: str | None = None) -> Path:
+    """The film's thumbnail: one of its own three pictures (the sharpest, most colourful real food frames) with 2-4 big
+    hook words, drawn by the thumbnail designer (app/thumbdesign.py: no AI, libass shapes Devanagari)."""
+    from PIL import Image
+
+    from . import thumbdesign
+
+    f = c.kw["film"]
+    pick = int(f.get("thumb_pick") or 0) if pick is None else int(pick)
+    src = thumb_dir(c.id) / f"t{pick}.jpg"
+    if not src.exists():
+        src = thumb_dir(c.id) / "t0.jpg"
+    words_l = (f.get("thumb_words") if words is None else words or "").split()[:4]
+    W, H = (1080, 1920) if c.aspect == "9:16" else (1280, 720)
+    work = Path(DATA_DIR) / "clips" / str(c.id)
+    out = thumbdesign.compose(Image.open(src).convert("RGB"), W, H, words_l, True, c.id % 4, None, 1.0, work, work / "thumb.jpg")
+    return Path(out)
+
+
+def set_thumb(cid: int, pick: int | None, words: str | None) -> dict:
+    """The owner picks another picture or edits the words, before the upload (a film on YouTube is not changed from
+    here: its thumbnail goes up once with the video, like a clip's, and waits out YouTube's daily limit the same way)."""
+    with SessionLocal() as s:
+        c = s.get(Clip, cid)
+        if c is None or not is_film(c):
+            raise LookupError("not a film")
+        if c.youtube_id or c.status in ("uploading", "uploaded"):
+            raise ValueError("This film is already on YouTube; its thumbnail is not changed from here.")
+        f = dict(c.kw["film"])
+        n = int(f.get("thumb_n") or 0)
+        if not n:
+            raise ValueError("This film has no pictures for a thumbnail yet.")
+        if pick is not None:
+            if not 0 <= int(pick) < n:
+                raise ValueError("No such picture.")
+            f["thumb_pick"] = int(pick)
+        if words is not None:
+            w = re.sub(r"\s+", " ", words).strip()
+            if not 1 <= len(w.split()) <= 4 or len(w) > 40:
+                raise ValueError("Use 1-4 words (40 letters at most).")
+            f["thumb_words"] = w
+        c.kw = {**c.kw, "film": f}
+        p = s.get(Project, c.project_id)
+        c.thumb_path = str(film_thumb(c, p))
+        c.thumb_style, c.thumb_custom = "film", False
+        s.commit()
+        return thumb_view(c)
+
+
+def thumb_view(c) -> dict:
+    f = c.kw["film"]
+    n = int(f.get("thumb_n") or 0)
+    return {"id": c.id, "pick": f.get("thumb_pick", 0), "words": f.get("thumb_words", ""),
+            "choices": [f"/api/films/{c.id}/thumbcand/{k}" for k in range(n)],
+            "thumb": f"/api/clips/{c.id}/thumbnail" if c.thumb_path and Path(c.thumb_path).exists() else None,
+            "editable": not (c.youtube_id or c.status in ("uploading", "uploaded"))}
 
 
 def upload_ok(s, c) -> bool:
@@ -972,7 +1295,20 @@ def run(cid: int):
             shutil.copyfile(work / "body.mp4", work / "out.tmp.mp4")  # the thumbnail designer reads frames from out.mp4
             (work / "out.tmp.mp4").replace(work / "out.mp4")
             c.output_path = extra["output_path"] = str(work / "out.mp4")
-            if not c.thumb_custom:
+            try:  # the phrases people type in YouTube search (no YouTube quota: the suggestion list, app/keywords.py)
+                if not c.kw["film"].get("kw_done"):
+                    apply_keywords(s, c, p)
+                    extra.update(title=c.title, description=c.description, tags=c.tags)
+            except Exception:  # noqa: BLE001  (the film keeps its plain title)
+                log.exception("film %s: keywords", cid)
+            if not c.thumb_custom and (thumb_dir(cid) / "t0.jpg").exists():
+                try:  # the film's own best food frame + the hook's words (never a title card, never a generated picture)
+                    c.thumb_path = str(film_thumb(c, p))
+                    c.thumb_style = "film"
+                    extra.update(thumb_path=c.thumb_path, thumb_note=None, thumb_style="film")
+                except Exception as te:  # noqa: BLE001
+                    extra["thumb_note"] = f"Thumbnail could not be made: {str(te)[:150]}"
+            elif not c.thumb_custom:
                 try:
                     from .thumbs import make_thumbnail
 
@@ -1011,6 +1347,10 @@ def status() -> dict:
     from .tts import VOICES
 
     out["voices"] = VOICES
+    out["omni_voices"] = omni_voices()  # the owner's saved voices: only in the owner's copy, only when the helper has them
+    out["per_day_now"], out["per_day_why"] = per_day_now(cfg)
+    out["queue"] = queue()
+    out["day_budget_h"] = round(DAY_BUDGET_S / 3600, 1)
     nt = pick_topic(now)
     out["next_topic"] = nt["topic"] if nt else None
     with SessionLocal() as s:
@@ -1035,7 +1375,11 @@ def status() -> dict:
                                  "story": bool(f.get("script") or f.get("draft")), "ask": bool(f.get("ask")),
                                  "typed": bool(f.get("typed")), "stage": STAGES.get(f.get("state") or "", f.get("state")),
                                  "progress": f.get("progress") if f.get("state") in ("making", "story_making") else None,
-                                 "review": f.get("state") == "review", "approve": f.get("state") == "approve"})
+                                 "review": f.get("state") == "review", "approve": f.get("state") == "approve",
+                                 "watch": f.get("watch") or [], "footage_s": f.get("footage_s"), "times": f.get("times"),
+                                 "phrases": [i.get("k") for i in (c.kw.get("items") or [])[:8] if isinstance(i, dict)],
+                                 "lead": c.kw.get("lead"), "voice": f.get("voice"),
+                                 "thumb": thumb_view(c) if f.get("thumb_n") else None})
     return out
 
 
@@ -1086,7 +1430,8 @@ def draft_view(cid: int) -> dict:
             "voice": f.get("voice"), "title": sc.get("title"), "story": sc.get("story", ""),
             "structure": (fp.STRUCTURES.get(sc.get("structure") or "") or {}).get("name", ""), "source": sc.get("source"),
             "est": d.get("est"), "voice_url": f"/api/films/{cid}/voice" if (sd / "voice.mp3").exists() else None,
-            "lines": rows, "ask": bool(f.get("ask"))}
+            "voices": (["omni:" + v for v in omni_voices()] if (f.get("lang") == "hi") else []),
+            "lines": rows, "ask": bool(f.get("ask")), "watch": d.get("watch") or fp.watch_check(sc) if sc.get("lines") else []}
 
 
 def story(cid: int, prompts: bool) -> dict:
@@ -1119,6 +1464,14 @@ def router():
         long_hour: int | None = None
         ask_typed: bool | None = None
         ask_auto: bool | None = None
+        per_day: int | None = None
+        hour2: int | None = None
+        voice_mode: str | None = None
+
+    class QueueIn(BaseModel):
+        action: str = "add"
+        topic: str = ""
+        index: int = -1
 
     class NowIn(BaseModel):
         format: str = "short"
@@ -1135,6 +1488,7 @@ def router():
         lines: list | None = None
         choice: list | None = None
         action: str = "save"
+        voice: str | None = None
 
     class ProgressIn(BaseModel):
         stage: str = ""
@@ -1201,7 +1555,7 @@ def router():
         if body.action not in ("save", "make", "rewrite"):
             raise HTTPException(400, "action: save, make or rewrite")
         try:
-            save_draft(cid, body.lines, body.choice, body.action)
+            save_draft(cid, body.lines, body.choice, body.action, body.voice)
         except LookupError as e:
             raise HTTPException(404, str(e))
         except ValueError as e:
@@ -1267,6 +1621,17 @@ def router():
         _helper(request)
         return progress(cid, body.stage, body.pct)
 
+    @r.get("/api/films/queue")
+    def films_queue():
+        return {"queue": queue()}
+
+    @r.post("/api/films/queue")
+    def films_queue_edit(body: QueueIn):
+        try:
+            return {"queue": queue_edit(body.action, body.topic, body.index), "status": status()}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
     @r.get("/api/films/{cid}/story")
     def films_story(cid: int, prompts: int = Query(0)):
         try:
@@ -1274,11 +1639,39 @@ def router():
         except LookupError as e:
             raise HTTPException(404, str(e))
 
-    @r.post("/api/worker/film/{cid}")
-    def worker_film(cid: int, request: Request, file: UploadFile = File(...), meta: str = Form("{}")):
-        _helper(request)
+    class ThumbIn(BaseModel):
+        pick: int | None = None
+        words: str | None = None
+
+    @r.get("/api/films/{cid}/thumbcand/{k}")
+    def films_thumbcand(cid: int, k: int):
+        p = thumb_dir(cid) / f"t{int(k)}.jpg"
+        if not p.exists():
+            raise HTTPException(404, "No such picture")
+        return FileResponse(p, media_type="image/jpeg")
+
+    @r.post("/api/films/{cid}/thumb")
+    def films_thumb(cid: int, body: ThumbIn):
+        from . import acl
+
+        acl.need("clips.thumbnail")
         try:
-            return deliver(cid, file.file, meta)
+            return set_thumb(cid, body.pick, body.words)
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @r.post("/api/worker/film/{cid}")
+    async def worker_film(cid: int, request: Request):
+        _helper(request)
+        form = await request.form()
+        up = form.get("file")
+        if up is None or not hasattr(up, "read"):
+            raise HTTPException(422, "no film file")
+        thumbs = [await v.read() for key, v in form.multi_items() if key == "thumbs" and hasattr(v, "read")]
+        try:
+            return deliver(cid, up.file, str(form.get("meta") or "{}"), thumbs)
         except Refused as e:
             failed(cid, str(e))
             raise HTTPException(422, str(e))

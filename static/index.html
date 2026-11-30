@@ -397,9 +397,9 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
             <div class="card" id="fm-card"><div class="ch"><div><h3>Cinematic food films</h3><p>Narrated story films about Indian food, made by your helper PC by themselves: real photos (free licences, credited), one continuous camera move, stamps and labels on the spoken words, sound effects, captions and a voice. A Short takes the place of one Short that day; long films are 16:9.</p></div><span class="badge" id="fm-badge">&hellip;</span></div>
               <div class="cb"><label class="row" style="gap:10px;font-weight:500"><span class="switch"><input type="checkbox" id="fm-on"><i></i></span>Make cinematic films by themselves</label>
                 <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
-                  <label class="row sm" style="gap:6px">Shorts <select id="fm-spw" style="width:auto"></select></label>
+                  <label class="row sm" style="gap:6px">Story Shorts a day <select id="fm-ppd" style="width:auto"><option value="0">none</option><option value="1">1</option><option value="2">2</option></select></label>
                   <label class="row sm" style="gap:6px">Long films <select id="fm-lpm" style="width:auto"></select></label>
-                  <select id="fm-lang" style="width:auto"><option value="auto">Language: as the channel</option><option value="en">English</option><option value="hinglish">Hinglish</option></select>
+                  <select id="fm-lang" style="width:auto"><option value="auto">Language: as the channel</option><option value="en">English</option><option value="hinglish">Hinglish</option><option value="hi">Hindi (देवनागरी)</option></select>
                   <select id="fm-voice" style="width:auto"></select>
                   <button class="btn sm" id="fm-save">Save</button><button class="btn sm" id="fm-now"><i data-ico="plus"></i>Make one now</button><button class="btn sm" id="fm-now-long">Make a long one</button></div>
                 <div class="row" style="gap:14px;flex-wrap:wrap;margin-top:8px">
@@ -412,6 +412,9 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
                   <button class="btn sm brand" id="fm-write">Write story</button></div>
                 <div class="mut sm" id="fm-st" style="margin-top:8px;line-height:1.6"></div>
                 <video id="fm-prev" controls preload="none" class="hide" style="margin-top:10px;max-width:260px;max-height:460px;border-radius:8px;background:#000"></video>
+                <div class="sm" style="margin-top:10px"><b>Upcoming topics</b> <span class="mut">(used first, in this order)</span>
+                  <div id="fm-queue" style="margin-top:4px"></div>
+                  <div class="row" style="gap:6px;margin-top:4px"><input id="fm-qadd" maxlength="120" placeholder="Add a topic, e.g. जलेबी का सफ़र" style="flex:1;min-width:200px"><button class="btn sm" id="fm-qbtn">Add</button></div></div>
                 <div id="fm-draft" class="sm hide" style="margin-top:10px"></div>
                 <div id="fm-story" class="sm hide" style="margin-top:10px"></div></div></div>
             <div class="card" id="gf-card"><div class="ch"><div><h3>More views: titles, topic, length</h3><p>Switched on by the system; the administrator can switch each one off.</p></div></div>
@@ -1513,10 +1516,14 @@ $('#lv-save').onclick=()=>once(async()=>{const r=await api('/api/settings/long-v
 $('#lv-now').onclick=()=>once(async()=>{const r=await api('/api/long-video/now','POST',{});lvPaint(r.status);toast(`Long video #${r.cid} planned (${r.segs} clips) — ${r.when==='now'?'being made now':'made tonight in the quiet hours'}, goes live ${when(r.publish_at)}`)},$('#lv-now'));
 let FM=null;
 function fmPaint(r){FM=r;$('#fm-on').checked=!!r.on;const b=$('#fm-badge');b.className='badge '+(r.on?'uploaded':'outline');b.textContent=r.on?'On':'Off';
-  const sp=$('#fm-spw'),lp=$('#fm-lpm'),vs=$('#fm-voice');
-  if(!sp.options.length){for(let i=0;i<=7;i++)sp.add(new Option(i?i+' a week':'none',i));for(let i=0;i<=4;i++)lp.add(new Option(i?i+' a month':'none',i))}
-  if(!vs.options.length){vs.add(new Option('Voice: for the language',''));Object.entries(r.voices||{}).forEach(([k,v])=>vs.add(new Option('Voice: '+v,k)))}
-  sp.value=r.shorts_per_week;lp.value=r.long_per_month;$('#fm-lang').value=r.lang;vs.value=r.voice||'';
+  const lp=$('#fm-lpm'),vs=$('#fm-voice');
+  if(!lp.options.length){for(let i=0;i<=4;i++)lp.add(new Option(i?i+' a month':'none',i))}
+  vs.innerHTML='';const om=r.omni_voices||[];
+  if(om.length){[['alternate','Voice: your two voices, taking turns'],...om.map(v=>[v,'Voice: '+v.replace('_',' ')]),['edge','Voice: standard (edge)']].forEach(([k,l])=>vs.add(new Option(l,'m:'+k)));vs.value='m:'+(r.voice_mode||'alternate')}
+  else{vs.add(new Option('Voice: for the language',''));Object.entries(r.voices||{}).forEach(([k,v])=>vs.add(new Option('Voice: '+v,k)));vs.value=r.voice||''}
+  $('#fm-ppd').value=r.per_day;lp.value=r.long_per_month;$('#fm-lang').value=r.lang;
+  $('#fm-queue').innerHTML=(r.queue||[]).map((q,i)=>`<div class="row" style="gap:6px;align-items:center">${i+1}. ${esc(q)} <a href="#" data-fmq="up" data-i="${i}" title="Up">↑</a> <a href="#" data-fmq="down" data-i="${i}" title="Down">↓</a> <a href="#" data-fmq="remove" data-i="${i}" title="Remove">✕</a></div>`).join('')||'<span class="mut">Empty: automatic topics are used.</span>';
+  $$('[data-fmq]').forEach(a=>a.onclick=e=>{e.preventDefault();once(async()=>{const x=await api('/api/films/queue','POST',{action:a.dataset.fmq,index:+a.dataset.i});fmPaint(x.status)})});
   $('#fm-ask-typed').checked=!!r.ask_typed;$('#fm-ask-auto').checked=!!r.ask_auto;
   const h=r.helper||{},bits=[];
   bits.push(h.ready?'<span style="color:var(--ok,#15803d)">Helper PC: ready for films</span>':`<span style="color:var(--warn,#b45309)">Helper PC: not ready — ${esc(h.why||'')}</span>`);
@@ -1524,18 +1531,30 @@ function fmPaint(r){FM=r;$('#fm-on').checked=!!r.on;const b=$('#fm-badge');b.cla
   bits.push('Next Short: '+(r.next&&r.next.short?when(r.next.short):'none planned'));
   bits.push('Next long film: '+(r.next&&r.next.long?when(r.next.long):'none planned'));
   if(r.next_topic)bits.push('Next topic: '+esc(r.next_topic));
+  if(r.per_day_why)bits.push(`<span style="color:var(--warn,#b45309)">${esc(r.per_day_why)}</span>`);
   const st=r.state||{};if(st.skipped)bits.push(`<span style="color:var(--warn,#b45309)">${esc(st.skipped)}</span>`);
   const rows=(r.films||[]).map(f=>{const pg=f.progress,s=pg&&pg.stage?pg.stage:(f.stage||f.status);
-    return `<div><b>#${f.id}</b> ${f.youtube_id?`<a href="https://youtu.be/${esc(f.youtube_id)}" target="_blank" rel="noopener">${esc(f.title||f.topic||'')}</a>`:esc(f.title||f.topic||'')} — ${esc(f.format==='long'?'long film':'Short')}, ${esc(s)}${f.seconds?`, ${f.seconds}s`:''}${f.render_s?`, made in ${Math.round(f.render_s/60*10)/10} min`:''}${f.structure?`, ${esc(f.structure)}`:''}${f.publish_at?`, goes live ${when(f.publish_at)}`:''}${f.status==='failed'&&f.error?` — ${esc(f.error)}`:''} ${f.review?`<button class="btn sm brand" data-fmdraft="${f.id}">Check the story</button> `:''}${f.approve?`<button class="btn sm brand" data-fmok="${f.id}">Upload</button> <button class="btn sm" data-fmno="${f.id}">Discard</button> `:''}${f.video?`<a href="#" data-fmprev="${f.id}">Watch</a> · `:''}<a href="#" data-fmstory="${f.id}">Story &amp; prompts</a></div>`}).join('');
+    return `<div><b>#${f.id}</b> ${f.youtube_id?`<a href="https://youtu.be/${esc(f.youtube_id)}" target="_blank" rel="noopener">${esc(f.title||f.topic||'')}</a>`:esc(f.title||f.topic||'')} — ${esc(f.format==='long'?'long film':'Short')}, ${esc(s)}${f.seconds?`, ${f.seconds}s`:''}${f.render_s?`, made in ${Math.round(f.render_s/60*10)/10} min`:''}${f.structure?`, ${esc(f.structure)}`:''}${f.publish_at?`, goes live ${when(f.publish_at)}`:''}${f.status==='failed'&&f.error?` — ${esc(f.error)}`:''} ${f.review?`<button class="btn sm brand" data-fmdraft="${f.id}">Check the story</button> `:''}${f.approve?`<button class="btn sm brand" data-fmok="${f.id}">Upload</button> <button class="btn sm" data-fmno="${f.id}">Discard</button> `:''}${f.video?`<a href="#" data-fmprev="${f.id}">Watch</a> · `:''}<a href="#" data-fmstory="${f.id}">Story &amp; prompts</a>${fmExtra(f)}</div>`}).join('');
   $('#fm-st').innerHTML=bits.join(' · ')+(rows?'<div style="margin-top:6px">'+rows+'</div>':'<div style="margin-top:6px">No film made yet.</div>');
   const last=(r.films||[]).find(f=>f.video),v=$('#fm-prev');if(last&&v.dataset.id!==String(last.id)){v.dataset.id=last.id;v.src=last.video;v.classList.remove('hide')}
   $$('[data-fmprev]').forEach(a=>a.onclick=e=>{e.preventDefault();v.dataset.id=a.dataset.fmprev;v.src='/api/clips/'+a.dataset.fmprev+'/video';v.classList.remove('hide');v.play().catch(()=>{})});
   $$('[data-fmstory]').forEach(a=>a.onclick=e=>{e.preventDefault();fmStory(+a.dataset.fmstory)});
   $$('[data-fmdraft]').forEach(b=>b.onclick=()=>fmDraft(+b.dataset.fmdraft));
+  $$('[data-fmtp]').forEach(im=>im.onclick=()=>once(async()=>{await api(`/api/films/${im.dataset.fmtp}/thumb`,'POST',{pick:+im.dataset.k});toast('Thumbnail picture changed');loadFilms()}));
+  $$('[data-fmts]').forEach(b=>b.onclick=()=>once(async()=>{const w=$(`[data-fmtw="${b.dataset.fmts}"]`).value;await api(`/api/films/${b.dataset.fmts}/thumb`,'POST',{words:w});toast('Thumbnail words saved');loadFilms()},b));
   $$('[data-fmok]').forEach(b=>b.onclick=()=>once(async()=>{const x=await api(`/api/films/${b.dataset.fmok}/approve`,'POST',{});fmPaint(x.status);toast('Film scheduled — goes live '+when(x.publish_at))},b));
   $$('[data-fmno]').forEach(b=>b.onclick=()=>once(async()=>{if(!confirm('Discard this film? It will not be uploaded.'))return;const x=await api(`/api/films/${b.dataset.fmno}/discard`,'POST',{});fmPaint(x.status);toast('Film discarded')},b));
   const busy=(r.films||[]).some(f=>['story_wanted','story_making','wanted','making'].includes(f.state));clearTimeout(window.FMT);
   if(busy)window.FMT=setTimeout(()=>{if(!document.hidden&&$('#fm-card')&&$('#fm-card').offsetParent)loadFilms();else fmPaint(FM)},20000)}
+function fmWatch(w){if(!w||!w.length)return'';const ok=w.filter(x=>x.ok).length;
+  return `<div class="mut">Interesting-to-watch check: <b style="color:${ok===w.length?'var(--ok,#15803d)':'var(--warn,#b45309)'}">${ok}/${w.length}</b> ${w.filter(x=>!x.ok).map(x=>'✗ '+esc(x.rule)+' ('+esc(x.why||'')+')').join(' · ')}</div>`}
+function fmExtra(f){const out=[];out.push(fmWatch(f.watch));
+  if(f.phrases&&f.phrases.length)out.push(`<div class="mut">Search phrases: ${f.phrases.map(esc).join(' · ')}</div>`);
+  if(f.footage_s){const x=f.footage_s;out.push(`<div class="mut">Picture: your licensed clips ${Math.round(x.own||0)}s · Commons videos ${Math.round(x.commons||0)}s · photos ${Math.round(x.photo||0)}s</div>`)}
+  const th=f.thumb;if(th&&th.thumb){out.push(`<div class="row" style="gap:8px;align-items:flex-start;margin-top:4px"><img src="${esc(th.thumb)}?v=${Date.now()%100000}" style="height:120px;border-radius:6px">
+    ${th.editable?`<div>${th.choices.map((u,k)=>`<img src="${esc(u)}" data-fmtp="${f.id}" data-k="${k}" style="height:56px;margin:2px;border-radius:4px;cursor:pointer;outline:${k===th.pick?'3px solid #eab308':'none'}">`).join('')}
+    <div class="row" style="gap:6px;margin-top:4px"><input data-fmtw="${f.id}" value="${esc(th.words||'')}" maxlength="40" style="width:200px"><button class="btn sm" data-fmts="${f.id}">Save words</button></div></div>`:''}</div>`)}
+  return out.join('')}
 async function fmDraft(id){const box=$('#fm-draft');try{const d=await api(`/api/films/${id}/draft`);
   const rows=(d.lines||[]).map(x=>{const ph=(x.photos||[]).map(p=>`<label style="display:inline-block;margin:2px;text-align:center;vertical-align:top" title="${esc((p.what||'')+' — '+(p.credit||'')+' · '+(p.license||''))}"><input type="radio" name="fmp${x.i}" value="${p.k}" ${x.choice===p.k?'checked':''}><br>${p.thumb?`<img src="${esc(p.thumb)}" style="width:86px;height:64px;object-fit:cover;border-radius:4px">`:'(picture)'}<br><span class="mut" style="font-size:10px">${esc((p.license||'').slice(0,18))}</span></label>`).join('')
       +`<label style="display:inline-block;margin:2px;vertical-align:top"><input type="radio" name="fmp${x.i}" value="-1" ${x.choice===null||x.choice===undefined?'checked':''}> no photo</label>`;
@@ -1545,11 +1564,12 @@ async function fmDraft(id){const box=$('#fm-draft');try{const d=await api(`/api/
       <td>${ph}${chosen?`<div class="mut" style="font-size:11px">${esc(chosen.credit||'')} · ${esc(chosen.license||'')}${chosen.source?` · <a href="${esc(chosen.source)}" target="_blank" rel="noopener">source</a>`:''}</div>`:''}</td></tr>`}).join('');
   box.innerHTML=`<div><b>${esc(d.title||d.topic||'')}</b> — ${esc(d.format==='long'?'long film 16:9':'Short 9:16')}, about ${Math.round(d.est||0)} s${d.source==='fallback'?' (checked fallback story)':''}</div>
     <div style="margin-top:4px"><b>Story${d.structure?` (${esc(d.structure)})`:''}:</b> ${esc(d.story||'')}</div>
-    <div style="margin-top:6px">Voice: ${esc(d.voice||'')} ${d.voice_url?`<audio controls preload="none" src="${esc(d.voice_url)}" style="height:30px;vertical-align:middle"></audio>`:''}</div>
+    ${fmWatch(d.watch)}
+    <div style="margin-top:6px">Voice: ${(d.voices||[]).length?`<select id="fm-dvoice">${d.voices.map(v=>`<option value="${esc(v)}" ${v===d.voice?'selected':''}>${esc(v.replace('omni:','').replace('_',' '))}</option>`).join('')}</select>`:esc(d.voice||'')} ${d.voice_url?`<audio controls preload="none" src="${esc(d.voice_url)}" style="height:30px;vertical-align:middle"></audio>`:''}</div>
     <div style="overflow-x:auto;margin-top:6px"><table class="sm"><tr><th>#</th><th>Narration (edit it)</th><th>Camera · sound</th><th>Photo (pick one)</th></tr>${rows}</table></div>
     <div class="row" style="gap:8px;margin-top:8px"><button class="btn sm brand" id="fm-dmake">Make video</button><button class="btn sm" id="fm-drew">Rewrite story</button><button class="btn sm" id="fm-dsave">Save changes</button><button class="btn sm" id="fm-dclose">Close</button></div>`;
   box.classList.remove('hide');box.scrollIntoView({behavior:'smooth',block:'nearest'});
-  const collect=()=>({lines:$$('[data-fml]').map(t=>({text:t.value})),choice:(d.lines||[]).map(x=>{const c=$(`input[name="fmp${x.i}"]:checked`);return c?+c.value:-1})});
+  const collect=()=>({lines:$$('[data-fml]').map(t=>({text:t.value})),choice:(d.lines||[]).map(x=>{const c=$(`input[name="fmp${x.i}"]:checked`);return c?+c.value:-1}),...($('#fm-dvoice')?{voice:$('#fm-dvoice').value}:{})});
   const send=(action,msg)=>once(async()=>{await api(`/api/films/${id}/draft`,'POST',{...collect(),action});if(action==='save'){await fmDraft(id)}else{box.classList.add('hide')}toast(msg);loadFilms()});
   $('#fm-dmake').onclick=()=>send('make','The helper PC makes the video now — progress shows on this card');
   $('#fm-drew').onclick=()=>send('rewrite','A new story is being written');
@@ -1567,7 +1587,9 @@ async function fmStory(id){const box=$('#fm-story');try{const r=await api(`/api/
 async function loadFilms(){try{fmPaint(await api('/api/settings/films'))}catch(e){}}
 $('#fm-on').onchange=async()=>{const el=$('#fm-on'),on=el.checked;if(LOCK){el.checked=!on;toast('Still working on the previous action…');return}
   LOCK=true;el.disabled=true;try{const r=await api('/api/settings/films','POST',{on});fmPaint(r);toast(r.on?'Cinematic films on':'Cinematic films off — none are made (a finished one still goes up)')}catch(e){el.checked=!on;fail(e)}finally{LOCK=false;el.disabled=false}};
-$('#fm-save').onclick=()=>once(async()=>{const r=await api('/api/settings/films','POST',{shorts_per_week:+$('#fm-spw').value,long_per_month:+$('#fm-lpm').value,lang:$('#fm-lang').value,voice:$('#fm-voice').value,ask_typed:$('#fm-ask-typed').checked,ask_auto:$('#fm-ask-auto').checked});fmPaint(r);toast('Saved')},$('#fm-save'));
+$('#fm-save').onclick=()=>once(async()=>{const vv=$('#fm-voice').value,body={per_day:+$('#fm-ppd').value,long_per_month:+$('#fm-lpm').value,lang:$('#fm-lang').value,ask_typed:$('#fm-ask-typed').checked,ask_auto:$('#fm-ask-auto').checked};
+  if(vv.startsWith('m:'))body.voice_mode=vv.slice(2);else body.voice=vv;const r=await api('/api/settings/films','POST',body);fmPaint(r);toast('Saved')},$('#fm-save'));
+$('#fm-qbtn').onclick=()=>once(async()=>{const q=$('#fm-qadd').value.trim();if(q.length<3){toast('Type a topic first');return}const x=await api('/api/films/queue','POST',{action:'add',topic:q});$('#fm-qadd').value='';fmPaint(x.status);toast('Added to the queue')},$('#fm-qbtn'));
 ['#fm-ask-typed','#fm-ask-auto'].forEach(sel=>$(sel).onchange=()=>once(async()=>{const r=await api('/api/settings/films','POST',{ask_typed:$('#fm-ask-typed').checked,ask_auto:$('#fm-ask-auto').checked});fmPaint(r);toast('Saved')}));
 $('#fm-write').onclick=()=>once(async()=>{const topic=$('#fm-topic').value.trim();if(topic.length<3){toast('Type a food topic first');return}
   const r=await api('/api/films/draft','POST',{topic,format:$('#fm-tfmt').value,lang:$('#fm-tlang').value});$('#fm-topic').value='';fmPaint(r.status);

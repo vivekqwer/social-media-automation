@@ -21,12 +21,14 @@ FORMATS = {
     "short": {"size": (1080, 1920), "aspect": "9:16", "ask": 7, "lines": (6, 10), "words": (60, 190), "est": 50.0},
     "long": {"size": (1920, 1080), "aspect": "16:9", "ask": 18, "lines": (15, 25), "words": (260, 650), "est": 180.0},
 }
-VOICES = {"en": "en-IN-NeerjaNeural", "hinglish": "hi-IN-MadhurNeural"}
-LANGS = ("en", "hinglish")
+VOICES = {"en": "en-IN-NeerjaNeural", "hinglish": "hi-IN-MadhurNeural", "hi": "hi-IN-MadhurNeural"}
+LANGS = ("en", "hinglish", "hi")  # hi = Hindi narration in Devanagari (Roman Hindi is mispronounced by the voices)
 DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿️‍⬀-⯿⌀-⏿]")
 CTA = {"en": "Which part surprised you most? Comment below and follow for more food stories.",
-       "hinglish": "Aapko sabse zyada kya pasand aaya? Comment karo aur aise food stories ke liye follow karo."}
+       "hinglish": "Aapko sabse zyada kya pasand aaya? Comment karo aur aise food stories ke liye follow karo.",
+       "hi": "आपको सबसे ज़्यादा क्या पसंद आया? कमेंट करें और ऐसी कहानियों के लिए फ़ॉलो करें।"}
+WORD = re.compile(r"[^\W\d_][\w\u0900-\u097F'’-]*")  # a word in any script (Devanagari matras are \w-marks too)
 
 # ---------------------------------------------------------------- places (India map pins)
 # The map is Commons' "India location map.svg" (equirectangular, Module:Location map/data/India bounds)
@@ -288,10 +290,19 @@ DISHES = sorted(set(SEED_BY_KEY) | {"chole bhature", "momos", "idli", "poha", "d
 
 
 def norm_topic(t: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+    return re.sub(r"[^a-z0-9ऀ-ॿ]+", " ", (t or "").lower()).strip()  # (Devanagari kept: Hindi topics / lines)
+
+
+HI_DISH = {"समोसा": "samosa", "समोसे": "samosa", "गुलाब जामुन": "gulab jamun", "रसगुल्ला": "rasgulla", "रसगुल्ले": "rasgulla",
+           "रसगोला": "rasgulla", "जलेबी": "jalebi", "पानी पूरी": "pani puri", "गोलगप्पा": "pani puri", "वड़ा पाव": "vada pav",
+           "पाव भाजी": "pav bhaji", "छोले भटूरे": "chole bhature", "कुल्फ़ी": "kulfi", "कुल्फी": "kulfi", "बिरयानी": "biryani",
+           "चाय": "chai", "डोसा": "dosa", "मोमो": "momos"}
 
 
 def dish_of(topic: str) -> str:
+    for hi_name, d in sorted(HI_DISH.items(), key=lambda kv: -len(kv[0])):
+        if hi_name in (topic or ""):
+            return d
     low = " " + norm_topic(topic) + " "
     for d in DISHES:
         if f" {d} " in low:
@@ -299,7 +310,12 @@ def dish_of(topic: str) -> str:
     return ""
 
 
-def topic_for_dish(dish: str) -> str:
+def topic_for_dish(dish: str, lang: str = "en") -> str:
+    if lang == "hi":
+        from .film_seeds_hi import HI_SEEDS
+
+        if dish in HI_SEEDS:
+            return HI_SEEDS[dish]["topic"]
     s = SEED_BY_KEY.get(dish)
     return s["topic"] if s else f"The story of {dish}"
 
@@ -310,8 +326,10 @@ def script_prompt(topic: str, lang: str, fmt: str, structure: str = "origin_myst
     n = f["ask"]
     st = STRUCTURES.get(structure) or STRUCTURES["origin_mystery"]
     secs = "45 to 60 seconds" if fmt == "short" else "2 to 3 minutes"
-    lang_rule = ("Write every line in simple, spoken English." if lang == "en" else
-                 "Write every line in Hinglish: Hindi words written in English (Roman) letters. Never use Devanagari.")
+    lang_rule = {"en": "Write every line in simple, spoken English.",
+                 "hinglish": "Write every line in Hinglish: Hindi words written in English (Roman) letters. Never use Devanagari.",
+                 "hi": "Write every line (text) in simple spoken Hindi in Devanagari script (no English letters in text). "
+                       "label: 1 to 3 Hindi words in Devanagari."}.get(lang, "Write every line in simple, spoken English.")
     beats = "; ".join(f"{b} = {d}" for b, d in st["beats"])
     ex = SEED_BY_KEY["dosa" if dish_of(topic) == "kulfi" else "kulfi"]
     roles = beat_roles(len(ex["lines"]))
@@ -371,13 +389,32 @@ def _clean_text(t) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+def _spoken_words(text: str) -> set:
+    return {w.lower().strip("'’") for w in WORD.findall(text or "")} | set(re.findall(r"\d+", text or ""))
+
+
 def _typed(label, text: str) -> str:
-    lab = re.sub(r"[^A-Za-z0-9 &+'?!-]", "", str(label or "")).strip().upper()
-    lab = re.sub(r"\s+", " ", lab)
+    """The words on screen for a line (1-4 words). They must be said in the line: an AI typo ("SOSMASA") or a label
+    left over after the line was edited is replaced by the line's longest content word. Latin labels are capitals;
+    Devanagari labels stay as they are (for Hindi films)."""
+    deva = bool(DEVANAGARI.search(str(label or "")))
+    allowed = r"[^A-Za-z0-9\u0900-\u097F &+'?!-]" if deva else r"[^A-Za-z0-9 &+'?!-]"
+    lab = re.sub(allowed, "", str(label or "")).strip()
+    lab = re.sub(r"\s+", " ", lab if deva else lab.upper())
     words = lab.split()
-    if not words or len(words) > 4 or len(lab) > 22 or lab.lower() in BEATS:
-        cand = [w for w in re.findall(r"[A-Za-z]{4,}", text) if w.lower() not in _STOP]
-        lab = (max(cand, key=len) if cand else "").upper()[:18]
+    spoken = _spoken_words(text)
+    alpha = [w.lower().strip("'?!") for w in words if re.search(r"[A-Z]{3,}", w)]  # (the port: Latin words only)
+    unspoken = bool(alpha) and not any(w in spoken or w.rstrip("s") in spoken or w + "s" in spoken for w in alpha)
+    if deva:  # a Devanagari label: at least one of its words is spoken (a number counts)
+        dw = [w.strip("?!") for w in words if DEVANAGARI.search(w) or w.isdigit()]
+        unspoken = bool(dw) and not any(w in spoken or any(s.startswith(w[:3]) for s in spoken if len(w) >= 3) for w in dw)
+    if not words or len(words) > 4 or len(lab) > 22 or lab.lower() in BEATS or unspoken:
+        if DEVANAGARI.search(text or ""):
+            cand = [w for w in WORD.findall(text) if DEVANAGARI.search(w) and len(w) >= 3]
+            lab = (max(cand, key=len) if cand else "")[:18]
+        else:
+            cand = [w for w in re.findall(r"[A-Za-z]{4,}", text) if w.lower() not in _STOP]
+            lab = (max(cand, key=len) if cand else "").upper()[:18]
     return lab
 
 
@@ -389,10 +426,10 @@ _STOP = {"this", "that", "with", "from", "they", "their", "there", "which", "wha
 def _key_word(text: str, typed: str) -> str:
     """The word of the line the hit (stamp / highlight) lands on: a word of the label that is spoken, else the
     longest content word."""
-    words = re.findall(r"[A-Za-z][A-Za-z']+", text)
+    words = WORD.findall(text or "")
     low = {w.lower(): w for w in words}
-    for w in re.findall(r"[A-Za-z]+", typed or ""):
-        if w.lower() in low and len(w) >= 3:
+    for w in WORD.findall(typed or ""):
+        if w.lower() in low and len(w) >= 2:
             return low[w.lower()]
     cand = [w for w in words if w.lower() not in _STOP and len(w) >= 4]
     return max(cand, key=len) if cand else (words[0] if words else "")
@@ -477,6 +514,9 @@ def validate_script(obj, topic: str, lang: str, fmt: str, structure: str = "", m
         if lang == "hinglish" and DEVANAGARI.search(text):
             probs.append("Devanagari letters in a Hinglish line")
             continue
+        if lang == "hi" and (len(DEVANAGARI.findall(text)) < 0.6 * len(re.findall(r"\w", text))):
+            probs.append("a Hindi line not in Devanagari")
+            continue
         k = norm_topic(text)
         if k in seen:
             continue
@@ -499,7 +539,7 @@ def validate_script(obj, topic: str, lang: str, fmt: str, structure: str = "", m
     first = lines[0]["text"]
     if len(first.split()) > 18:
         return None, probs + ["the first line is too long for a hook"]
-    if not re.search(r"(?i)comment|follow", lines[-1]["text"]):
+    if not re.search(r"(?i)comment|follow|कमेंट|फ़ॉलो|फॉलो", lines[-1]["text"]):
         lines.append(_cta_line(lang))
     lines[-1]["beat"] = "coda"
     if lines[0].get("beat") not in ("", "hook"):
@@ -516,7 +556,9 @@ def validate_script(obj, topic: str, lang: str, fmt: str, structure: str = "", m
 
 def _cta_line(lang: str) -> dict:
     t = CTA.get(lang, CTA["en"])
-    return {"text": t, "typed": "COMMENT BELOW", "search": "", "place": "", "year": "", "key": "comment", "beat": "coda"}
+    hi = lang == "hi"
+    return {"text": t, "typed": "कमेंट करें" if hi else "COMMENT BELOW", "search": "", "place": "", "year": "",
+            "key": "कमेंट" if hi else "comment", "beat": "coda"}
 
 
 GENERIC = [
@@ -529,8 +571,44 @@ GENERIC = [
 ]
 
 
+def hindi_fallback(topic: str, fmt: str, structure: str = "") -> dict | None:
+    """The checked Hindi (Devanagari) seed of the topic's dish (app/film_seeds_hi.py), or None."""
+    from .film_seeds_hi import HI_ORDER, HI_SEEDS
+
+    d = dish_of(topic)
+    if d not in HI_SEEDS:
+        return None
+    lines = [dict(x) for x in HI_SEEDS[d]["lines"]]
+    if fmt == "long":  # three checked Hindi stories in one film
+        i0 = HI_ORDER.index(d)
+        trio = [HI_ORDER[(i0 + k * 3) % len(HI_ORDER)] for k in range(3)]
+        lines = [_l("तीन मशहूर चीज़ें, तीन हैरान करने वाली कहानियाँ।", "तीन कहानियाँ", "food")]
+        lines[0]["key"] = "कहानियाँ"
+        for k in trio:
+            lines += [dict(x) for x in HI_SEEDS[k]["lines"][:-1]]
+        lines.append(_cta_line("hi"))
+        lines = lines[:FORMATS["long"]["lines"][1]]
+        topic = " / ".join(HI_SEEDS[k]["topic"] for k in trio)
+    else:
+        topic = HI_SEEDS[d]["topic"]
+    seed = SEED_BY_KEY.get(d) or {}
+    for x in lines:
+        x["year"] = x.get("year") or _year(x["text"])
+        x["place"] = x.get("place") or ""
+        x["key"] = x.get("key") or _key_word(x["text"], x["typed"])
+        x["typed"] = _typed(x.get("typed"), x["text"])
+        x["beat"] = ""
+    out = {"title": topic, "topic": topic, "lang": "hi", "format": fmt, "source": "fallback",
+           "structure": seed.get("structure") or structure or "origin_mystery", "story": seed.get("story", ""), "lines": lines}
+    return annotate(out)
+
+
 def fallback_script(topic: str, lang: str, fmt: str, structure: str = "") -> dict:
     """A usable script without the AI: the seeded topic's checked lines, or careful general lines about the dish."""
+    if lang == "hi":
+        hi = hindi_fallback(topic, fmt, structure)
+        if hi is not None:
+            return hi
     dish = dish_of(topic) or "this dish"
     seed = SEED_BY_KEY.get(dish_of(topic))
     story = ""
@@ -590,14 +668,16 @@ def to_skill_script(script: dict) -> dict:
 
 
 # ---------------------------------------------------------------- timing helpers (the skill's Doc.W, without the engine)
+def _letters(s: str) -> int:
+    return len(re.findall(r"\w", s or ""))  # any script (Devanagari letters and matras count)
+
+
 def word_time(seg: dict, word: str) -> float:
     vo = seg["vo"]
-    letters = re.sub(r"[^a-z]", "", vo.lower())
     idx = vo.lower().find((word or "").lower()) if word else -1
     if idx < 0:
         return seg["start"] + 0.25 * (seg["end"] - seg["start"])
-    before = len(re.sub(r"[^a-z]", "", vo[:idx].lower()))
-    return seg["start"] + (seg["end"] - seg["start"]) * before / max(1, len(letters)) + 0.04
+    return seg["start"] + (seg["end"] - seg["start"]) * _letters(vo[:idx]) / max(1, _letters(vo)) + 0.04
 
 
 def timing_from(durations: list[float], texts: list[str], lead: float = 0.12, gap: float = 0.32, tail: float = 2.6) -> dict:
@@ -791,6 +871,146 @@ def scene_plan(script: dict, timing: dict, meta: dict, fmt: str, seed: int = 7, 
             "cues": cues, "room_tone": [[0.0, total]], "final_hold": [round(segs[n]["end"], 3), total]}
 
 
+# ---------------------------------------------------------------- watchability (the loop, the first second)
+LOOP_TAIL = {"en": "And next time someone asks you, just tell them...",
+             "hinglish": "Aur agli baar koi pooche, toh batana...",
+             "hi": "और अगली बार कोई पूछे, तो बताना..."}
+LOOP_RE = re.compile(r"(\.\.\.|…)\s*$")
+OPEN_RE = re.compile(r"\?|क्या|कभी|असल में|नहीं|सच में|did you know|what if|why|how|never|not", re.I)
+
+
+def ensure_loop(script: dict) -> dict:
+    """The last line leads back into the first, so the Short loops: it ends with a lead-in ("...tell them...") that the
+    opening question answers when the video starts again."""
+    lines = script.get("lines") or []
+    if lines and not LOOP_RE.search(lines[-1]["text"]):
+        tail = LOOP_TAIL.get(script.get("lang") or "en", LOOP_TAIL["en"])
+        lines[-1] = {**lines[-1], "text": lines[-1]["text"].rstrip() + " " + tail, "loop": True}
+    return script
+
+
+def watch_check(script: dict, timing: dict | None = None, cuts: list[float] | None = None, fade_out: float = 0.0) -> list[dict]:
+    """The "interesting to watch" check (earlier story videos were swiped away at once; Shorts that loop were watched
+    past 100%). Each rule: {"rule", "ok", "why"}. cuts = times the picture changes (shots, words appearing)."""
+    lines = script.get("lines") or []
+    first = lines[0]["text"] if lines else ""
+    beats = [x.get("beat") for x in lines]
+    out = [{"rule": "first second: a question or a surprising claim", "ok": bool(OPEN_RE.search(first)) and len(first.split()) <= 18,
+            "why": first[:80]}]
+    pay = [i for i, b in enumerate(beats) if b == "payoff"]
+    out.append({"rule": "the answer is held back until near the end", "ok": bool(pay) and min(pay) >= len(lines) - 3,
+                "why": f"payoff at line {min(pay) + 1 if pay else '-'} of {len(lines)}"})
+    out.append({"rule": "the last line leads back into the first (loop)", "ok": bool(lines) and bool(LOOP_RE.search(lines[-1]["text"])),
+                "why": (lines[-1]["text"][-40:] if lines else "")})
+    out.append({"rule": "no fade to black at the end", "ok": fade_out <= 0.05, "why": f"fade {fade_out:.1f} s"})
+    if timing is not None:
+        out.append({"rule": "starts at once (no slow intro)", "ok": timing["segments"][0]["start"] <= 0.3,
+                    "why": f"voice at {timing['segments'][0]['start']:.2f} s"})
+    if cuts is not None and timing is not None:
+        ts = sorted({0.0, *[round(c, 2) for c in cuts], timing["total_duration"]})
+        gap = max((b - a for a, b in zip(ts, ts[1:])), default=0.0)
+        out.append({"rule": "the picture changes at least every 3 seconds", "ok": gap <= 3.05, "why": f"longest still stretch {gap:.1f} s"})
+    return out
+
+
+# ---------------------------------------------------------------- the footage film (real camera video underneath)
+def footage_plan(script: dict, timing: dict, fmt: str, has_map: bool = False) -> dict:
+    """What is drawn over the real footage, in screen fractions (x, y of the centre; size = text height as a share of
+    the frame height). Kinds: hook (big words from frame 0), label (highlighter words on the key word), year, map (an
+    India map card with a pin on the spoken place), title (the payoff card over the final hold). Captions are drawn by
+    the renderer from the timing. Pure: the helper's film_render.py --footage turns it into pixels."""
+    vertical = fmt == "short"
+    segs = {s["id"]: s for s in timing["segments"]}
+    n = len(script["lines"])
+    items, cues = [], [{"kind": "boom", "t": 0.02, "gain": 0.45}]
+    top = 0.17 if vertical else 0.14  # under the like & subscribe sticker
+    for i, line in enumerate(script["lines"], 1):
+        sg = segs[i]
+        L, E = sg["start"], sg["end"]
+        hit = word_time(sg, line.get("key") or "")
+        typed = (line.get("typed") or "").strip()
+        if i > 1:
+            cues.append({"kind": "whoosh", "t": round(max(0.0, L - 0.25), 3), "gain": 0.35})  # every cut
+        if i == 1:
+            rows = _wrap2(typed or line["text"], 12 if vertical else 22)
+            items.append({"kind": "hook", "rows": rows, "t_in": 0.0, "t_out": E + 0.15, "x": 0.5, "y": top + 0.05,
+                          "size": 0.062 if vertical else 0.085})
+            continue
+        if line.get("place") and has_map and map_point(line["place"]) and i != n:
+            fx, fy = map_point(line["place"])
+            items.append({"kind": "map", "place": line["place"], "fx": fx, "fy": fy, "t_in": L + 0.1, "t_out": E + 0.2,
+                          "pin_t": word_time(sg, line["place"]) if line["place"].lower() in line["text"].lower() else L + 0.4,
+                          "x": 0.74 if vertical else 0.84, "y": top + 0.12, "w": 0.4 if vertical else 0.22})
+        if line.get("year") and i != n:
+            items.append({"kind": "year", "rows": [line["year"]], "t_in": max(L, word_time(sg, line["year"]) - 0.15),
+                          "t_out": E + 0.2, "x": 0.5, "y": top + 0.06, "size": 0.085 if vertical else 0.12})
+            cues.append({"kind": "impact", "t": round(max(L, word_time(sg, line["year"]) - 0.1), 3), "gain": 0.45})
+        elif typed:
+            items.append({"kind": "label", "rows": [typed], "t_in": max(L, hit - 0.12), "t_out": E + 0.2, "x": 0.5,
+                          "y": top + (0.3 if (line.get("place") and has_map) else 0.05), "size": 0.05 if vertical else 0.07})
+            cues.append({"kind": "marker", "t": round(max(L, hit - 0.12), 3), "gain": 0.3})
+    total = timing["total_duration"]
+    title = (script.get("title") or script.get("topic") or "").strip()
+    end_t = segs[n]["end"] + 0.2
+    items.append({"kind": "title", "rows": _wrap2(title[:40], 14 if vertical else 26), "t_in": end_t, "t_out": total + 1,
+                  "x": 0.5, "y": 0.42, "size": 0.06 if vertical else 0.08})
+    cues.append({"kind": "impact", "t": round(end_t, 3), "gain": 0.4})
+    if n >= 4:
+        cues.append({"kind": "riser", "t": round(max(0.0, segs[n]["start"] - 1.2), 3), "gain": 0.3, "dur": 1.1})
+    return {"fmt": fmt, "items": items, "cues": sorted(cues, key=lambda c: c["t"]), "total": total,
+            "final_hold": [round(segs[n]["end"], 3), total]}
+
+
+def assign_footage(timing: dict, sources: list[dict], min_seg: float = 1.2, max_shot: float = 0.0) -> list[dict]:
+    """Which footage plays under each line: sources = [{"id", "dur", "dish_match", "kind": "video"|"photo"}]. Videos
+    first (the dish's own footage first; the hook gets the best one), each source used from where it was left so the same
+    frames never repeat; photos only for what the videos cannot cover. -> [{"line", "src", "start", "dur", "kind"}]."""
+    segs = timing["segments"]
+    n = len(segs)
+    spans = []
+    for k, s in enumerate(segs):
+        a = 0.0 if k == 0 else s["start"] - 0.12
+        b = timing["total_duration"] if k == n - 1 else segs[k + 1]["start"] - 0.12
+        spans.append((s["id"], round(a, 3), round(max(b - a, min_seg), 3)))
+    if max_shot > 0:  # a cut at least every max_shot seconds (the picture changes every 2-3 s)
+        split = []
+        for line, a, d in spans:
+            k = max(1, math.ceil(d / max_shot - 1e-6))
+            split += [(line, round(a + d * j / k, 3), round(d / k, 3)) for j in range(k)]
+        spans = split
+    vids = sorted([x for x in sources if x.get("kind") == "video" and (x.get("dur") or 0) >= min_seg],
+                  key=lambda x: (not x.get("dish_match"), -float(x.get("dur") or 0)))
+    photos = [x for x in sources if x.get("kind") == "photo"]
+    left = {x["id"]: float(x["dur"]) for x in vids}
+    used_at = {x["id"]: 0.0 for x in vids}
+    out, last, pi = [], None, 0
+    for line, a, d in spans:
+        pick = None
+        for x in vids:  # the next video with enough left, never the same one twice running when another fits
+            if left[x["id"]] >= d and x["id"] != last:
+                pick = x
+                break
+        if pick is None:
+            pick = next((x for x in vids if left[x["id"]] >= d), None)
+        if pick is None:
+            pick = next((x for x in vids if left[x["id"]] >= max(min_seg, d * 0.6) and x["id"] != last), None)
+        if pick is not None:
+            take = min(d, left[pick["id"]])
+            out.append({"line": line, "src": pick["id"], "start": round(used_at[pick["id"]], 3), "dur": round(d, 3),
+                        "kind": "video", "loop": take < d})
+            used_at[pick["id"]] += take
+            left[pick["id"]] -= take
+            last = pick["id"]
+        elif photos:
+            ph = photos[pi % len(photos)]
+            pi += 1
+            out.append({"line": line, "src": ph["id"], "start": 0.0, "dur": round(d, 3), "kind": "photo", "loop": False})
+            last = ph["id"]
+        else:
+            out.append({"line": line, "src": None, "start": 0.0, "dur": round(d, 3), "kind": "none", "loop": False})
+    return out
+
+
 # ---------------------------------------------------------------- automatic review (the skill's section 9, cheap checks)
 def review(script: dict, timing: dict, opener_change: float | None, end_hold: float | None, last_structure: str | None,
            black: float | None = None) -> list[str]:
@@ -886,7 +1106,7 @@ def credits_md(photos: list[dict]) -> str:
 
 def description_credits(photos: list[dict], limit: int = 2400) -> str:
     """The photo credits for the YouTube description: one line per image (credit, licence, source page)."""
-    out = ["Photo credits (all free licences):"]
+    out = ["Footage and photo credits (free licences, or the creator's permission):"]
     for p in photos:
         line = f"- {p.get('what') or p['id']}: {p.get('credit') or 'unknown author'}, {p.get('license') or ''} — {p.get('source') or ''}"
         if sum(len(x) + 1 for x in out) + len(line) > limit:

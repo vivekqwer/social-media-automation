@@ -734,7 +734,7 @@ def restore_clip(job: dict, headers: dict):
 _FILM = [None, 0]  # the film being made (its own thread: a render takes minutes, the other jobs keep going), its clip
 
 
-def film_ready() -> str:
+def film_ready(token: str | None = None) -> str:
     """'1' = this PC can make cinematic films; 'busy:<clip>' while it makes one (the server keeps that job's lease and
     offers no other); '0:<why>' (worker/film_maker.py). Never stops the helper."""
     if _FILM[0] is not None and _FILM[0].is_alive():
@@ -742,7 +742,7 @@ def film_ready() -> str:
     try:
         import film_maker
 
-        return film_maker.ready()
+        return film_maker.ready_header(token)
     except Exception as e:  # noqa: BLE001
         return "0:" + str(e).encode("ascii", "ignore").decode()[:120]
 
@@ -976,7 +976,7 @@ def main():
         try:
             r = httpx.get(f"{SERVER}/api/worker/jobs", headers={**headers, "x-worker-llm": "1" if llm_ready() else "0", "x-worker-ai": AI_STATUS or "-",
                                                                 "x-worker-archive": archive_header(), "x-worker-can": "all",
-                                                                "x-worker-pc": "1", "x-worker-film": film_ready(),
+                                                                "x-worker-pc": "1", "x-worker-film": film_ready(tok),
                                                                 "x-worker-enroll": key_id()},
                           timeout=30)
             if offline:

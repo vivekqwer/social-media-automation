@@ -405,6 +405,10 @@ ROUTES = [
     ("POST", "/api/settings/films", "videos.films", "Changed cinematic films"),
     ("POST", "/api/films/now", "videos.films", "Made a cinematic film now"),  # clips.create inside
     ("GET", "/api/films/{cid}/story", "videos.films", None),
+    ("GET", "/api/films/queue", "videos.films", None),
+    ("GET", "/api/films/{cid}/thumbcand/{k}", "videos.films", None),
+    ("POST", "/api/films/{cid}/thumb", "videos.films", "Changed a film's thumbnail"),  # clips.thumbnail inside
+    ("POST", "/api/films/queue", "videos.films", "Changed the queue of film topics"),
     ("POST", "/api/films/draft", "videos.films", "Asked for a cinematic film about a topic"),  # clips.create inside
     ("GET", "/api/films/{cid}/draft", "videos.films", None),
     ("POST", "/api/films/{cid}/draft", "videos.films", None),

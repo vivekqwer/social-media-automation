@@ -24,6 +24,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "vendor" / "cinematic_film" / "scripts"
 sys.path.insert(0, str(VENDOR))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # film_overlay
 HIDE = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
 
 
@@ -169,7 +170,27 @@ def main():
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--crf", type=int, default=23)  # the film grain makes files big: 23 keeps a 45 s Short near 25 MB
     ap.add_argument("--fast", action="store_true", help="a slow PC: no glow pass, at most 2 motion-blur sub-frames")
+    ap.add_argument("--footage", default="", help="a footage film: base.mp4 under the overlay (worker/film_overlay.py)")
+    ap.add_argument("--plan", default="", help="with --footage: the overlay plan (film_plan.footage_plan)")
+    ap.add_argument("--still", default="", help="with --footage: times of single frames to write to out/probe")
     a = ap.parse_args()
+    if a.footage:
+        import film_overlay as fo
+        proj = pathlib.Path(a.project).resolve()
+        rsize = a.render_size or a.size
+        if a.still:
+            (proj / "out" / "probe").mkdir(parents=True, exist_ok=True)
+            for ts in [float(x) for x in a.still.split(",") if x.strip()]:
+                fo.still(proj, pathlib.Path(a.footage), pathlib.Path(a.plan), rsize, ts, proj / "out" / "probe" / f"t{ts:07.2f}.png", a.ffmpeg)
+            print("stills done")
+            return
+        out = pathlib.Path(a.out)
+        out = out if out.is_absolute() else proj / out
+        audio = pathlib.Path(a.audio) if a.audio else None
+        audio = audio if (audio is None or audio.is_absolute()) else proj / audio
+        fo.render(proj, pathlib.Path(a.footage), pathlib.Path(a.plan), a.size, rsize, out, audio, a.ffmpeg,
+                  a.workers or max(1, (os.cpu_count() or 2) // 2), a.crf)
+        return
     if a.fast:
         global MAX_BLUR
         MAX_BLUR = 2
