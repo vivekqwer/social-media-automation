@@ -375,25 +375,6 @@ def yt_fine():
     _YT_HOLD.update(until=0.0, n=0)
 
 
-_YT_LOCK = threading.Lock()  # ONE request to YouTube at a time on this PC: clip downloads, analysis AND the film maker
-_YT_LAST = [0.0]  # when the last one ended
-
-
-@contextlib.contextmanager
-def yt_slot():
-    """Take this PC's single YouTube turn: wait for the one before to end, then a random DOWNLOAD_GAP (5-20 s) after it.
-    The film maker (its own thread) uses the same turn for every download it makes (worker/film_maker.py YT_GATE)."""
-    with _YT_LOCK:
-        if _YT_LAST[0]:
-            wait = _YT_LAST[0] + random.uniform(*DOWNLOAD_GAP) - time.time()
-            if wait > 0:
-                time.sleep(wait)
-        try:
-            yield
-        finally:
-            _YT_LAST[0] = time.time()
-
-
 def analyze(job: dict, headers: dict):
     pid, vid = job["project_id"], job["video_id"]
     if yt_held():  # not asked: the server keeps the video waiting
@@ -420,6 +401,25 @@ def analyze(job: dict, headers: dict):
         if is_bot_block(e):
             yt_blocked()
         _tell_failed(pid, "analyze", str(e)[:300], headers)
+
+
+_YT_LOCK = threading.Lock()  # ONE request to YouTube at a time on this PC: clip downloads, analysis AND the film maker
+_YT_LAST = [0.0]  # when the last one ended
+
+
+@contextlib.contextmanager
+def yt_slot():
+    """Take this PC's single YouTube turn: wait for the one before to end, then a random DOWNLOAD_GAP (5-20 s) after it.
+    The film maker (its own thread) uses the same turn for every download it makes (worker/film_maker.py YT_GATE)."""
+    with _YT_LOCK:
+        if _YT_LAST[0]:
+            wait = _YT_LAST[0] + random.uniform(*DOWNLOAD_GAP) - time.time()
+            if wait > 0:
+                time.sleep(wait)
+        try:
+            yield
+        finally:
+            _YT_LAST[0] = time.time()
 
 
 LLM_URL = os.getenv("CLIPSTUDIO_LLM_URL", "http://127.0.0.1:11434")
