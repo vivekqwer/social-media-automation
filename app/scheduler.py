@@ -368,31 +368,32 @@ def _process_queue():
             else:
                 # the video is on YouTube and saved as uploaded: nothing below can turn it into "failed" (a retry
                 # would upload it a second time), so each step has its own guard
-                try:
+                def _step(label, fn):
+                    try:
+                        fn()
+                    except Exception as e:  # noqa: BLE001
+                        s.rollback()
+                        log.warning("clip %s, after the upload (%s): %s", c.id, label, str(e)[:200])
+
+                def _pc():
                     if c.pc_item_id:  # from the PC folder: only now (uploaded is saved) the server's copy goes
-                        from . import pcfolder
+                        from . import pcfolder  # (a failure: the clean-up deletes it later, it is saved on the PC)
 
-                        try:
-                            pcfolder.after_upload(s, c)
-                            s.commit()
-                        except Exception as e:  # noqa: BLE001  (the clean-up deletes it later: it is saved on the PC)
-                            s.rollback()
-                            log.warning("PC video of clip %s: after the upload: %s", c.id, str(e)[:200])
-                    acl.record_here("uploads.youtube", f"Uploaded to YouTube: {(c.title or '')[:120]} (#{c.id})")
-                    _tg(f"⬆️ Uploaded: <b>{_e(c.title)}</b>\nhttps://youtu.be/{c.youtube_id}"
-                        + (f"\nGoes live {c.publish_at:%d %b %H:%M} UTC" if publish_at else "\nLive now"))
-                    if c.thumb_path and Path(c.thumb_path).exists():
-                        youtube.push_thumbnail(c)  # a refusal is retried by retry_thumbnails()
-                    try:  # Instagram + Facebook (optional module; never blocks YouTube)
-                        from .meta import crosspost, status as meta_status
+                        pcfolder.after_upload(s, c)
+                        s.commit()
 
-                        if meta_status()["connected"]:
-                            executor.submit(crosspost, c.id)
-                    except Exception:  # noqa: BLE001
-                        pass
-                except Exception as e:  # noqa: BLE001
-                    s.rollback()
-                    log.warning("after the upload of clip %s: %s", c.id, str(e)[:200])
+                def _meta():  # Instagram + Facebook (optional module; never blocks YouTube)
+                    from .meta import crosspost, status as meta_status
+
+                    if meta_status()["connected"]:
+                        executor.submit(crosspost, c.id)
+
+                _step("PC copy", _pc)
+                _step("log", lambda: acl.record_here("uploads.youtube", f"Uploaded to YouTube: {(c.title or '')[:120]} (#{c.id})"))
+                _step("Telegram", lambda: _tg(f"⬆️ Uploaded: <b>{_e(c.title)}</b>\nhttps://youtu.be/{c.youtube_id}"
+                                               + (f"\nGoes live {c.publish_at:%d %b %H:%M} UTC" if publish_at else "\nLive now")))
+                _step("thumbnail", lambda: c.thumb_path and Path(c.thumb_path).exists() and youtube.push_thumbnail(c))  # a refusal is retried by retry_thumbnails()
+                _step("Instagram/Facebook", _meta)
             c.attempted_at = utcnow()
             used += 1
             s.commit()

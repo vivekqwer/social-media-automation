@@ -78,7 +78,6 @@ class _LoggingExecutor(ThreadPoolExecutor):
 
         tid, name = tenant.current(), getattr(fn, "__name__", repr(fn))
         mark = (tid, name, args[0] if args and isinstance(args[0], (int, str)) else None)
-        since = since or time.time()
         with _rlock:
             _queued[mark] = _queued.get(mark, 0) + 1
 
@@ -87,7 +86,8 @@ class _LoggingExecutor(ThreadPoolExecutor):
                 # that copy is being restored from a backup: its job runs on the restored data afterwards. It must NOT
                 # wait here — this is the one worker, and every other customer's jobs would wait behind it. It goes
                 # back in the line a few seconds later (still counted as queued meanwhile, for the watchdog).
-                if time.time() - since > 1800:
+                first = since or time.time()  # the 30 minutes count from the first time it had to wait, not from queueing
+                if time.time() - first > 1800:
                     raise RuntimeError("waited too long for a restore to finish")
                 with _rlock:
                     _queued[mark] = _queued.get(mark, 0) + 1
@@ -95,7 +95,7 @@ class _LoggingExecutor(ThreadPoolExecutor):
                 def again():
                     try:
                         with tenant.use(tid):
-                            self._submit(fn, args, kwargs, since)
+                            self._submit(fn, args, kwargs, first)
                     except BaseException:  # noqa: BLE001  (the executor was shut down)
                         pass
                     finally:
