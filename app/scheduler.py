@@ -278,6 +278,7 @@ def _process_queue():
     rows.sort(key=lambda r: (per_dest.get(r.destination_id, 0), r.publish_at or now))
     ids = [r.id for r in rows]
 
+    late_next: dict = {}  # destination -> the next time an overdue video of it may go live (this round)
     for cid in ids:
         if used >= day_cap or not quota.can_upload():
             break
@@ -333,32 +334,18 @@ def _process_queue():
             _ensure_thumb(s, c, p)
             try:
                 publish_at = c.publish_at if c.publish_at and c.publish_at > now + timedelta(minutes=15) else None
+                if c.publish_at and c.publish_at <= now and not c.pc_item_id:
+                    # the time has already passed (the line was held up): never put several of them public at the same
+                    # moment — each takes the next free quarter of an hour, an hour after the one before
+                    publish_at = c.publish_at = _late_slot(s, c, now, late_next)
                 c.youtube_id = youtube.upload(c.destination_id, c.output_path, c.title, c.description, c.tags or [], publish_at)
                 c.status, c.error, c.attempted_at = "uploaded", None, utcnow()
-                from .comments import after_upload
-                after_upload(c)  # first comment: posted by post_due once the video is public
+                try:
+                    from .comments import after_upload
+                    after_upload(c)  # first comment: posted by post_due once the video is public
+                except Exception as e:  # noqa: BLE001  (the video IS on YouTube: this must not stop it being saved as uploaded)
+                    log.warning("first comment of clip %s: %s", c.id, str(e)[:200])
                 s.commit()  # saved at once: a crash now must never upload the video twice
-                if c.pc_item_id:  # from the PC folder: only now (uploaded is saved) the server's copy goes
-                    from . import pcfolder
-
-                    try:
-                        pcfolder.after_upload(s, c)
-                        s.commit()
-                    except Exception as e:  # noqa: BLE001  (the clean-up deletes it later: it is saved on the PC)
-                        s.rollback()
-                        log.warning("PC video of clip %s: after the upload: %s", c.id, str(e)[:200])
-                acl.record_here("uploads.youtube", f"Uploaded to YouTube: {(c.title or '')[:120]} (#{c.id})")
-                _tg(f"⬆️ Uploaded: <b>{_e(c.title)}</b>\nhttps://youtu.be/{c.youtube_id}"
-                    + (f"\nGoes live {c.publish_at:%d %b %H:%M} UTC" if publish_at else "\nLive now"))
-                if c.thumb_path and Path(c.thumb_path).exists():
-                    youtube.push_thumbnail(c)  # a refusal is retried by retry_thumbnails()
-                try:  # Instagram + Facebook (optional module; never blocks YouTube)
-                    from .meta import crosspost, status as meta_status
-
-                    if meta_status()["connected"]:
-                        executor.submit(crosspost, c.id)
-                except Exception:  # noqa: BLE001
-                    pass
             except (RefreshError, TokenError):
                 c.status, c.error = "queued", "Reconnect your YouTube channel (login expired, revoked or unreadable)."
                 d = s.get(Destination, c.destination_id)
@@ -378,9 +365,54 @@ def _process_queue():
                     break
                 c.status, c.error = "failed", msg[:500]
                 _tg(f"❌ Upload failed: <b>{_e(c.title)}</b>\n{_e(msg[:300])}")
+            else:
+                # the video is on YouTube and saved as uploaded: nothing below can turn it into "failed" (a retry
+                # would upload it a second time), so each step has its own guard
+                try:
+                    if c.pc_item_id:  # from the PC folder: only now (uploaded is saved) the server's copy goes
+                        from . import pcfolder
+
+                        try:
+                            pcfolder.after_upload(s, c)
+                            s.commit()
+                        except Exception as e:  # noqa: BLE001  (the clean-up deletes it later: it is saved on the PC)
+                            s.rollback()
+                            log.warning("PC video of clip %s: after the upload: %s", c.id, str(e)[:200])
+                    acl.record_here("uploads.youtube", f"Uploaded to YouTube: {(c.title or '')[:120]} (#{c.id})")
+                    _tg(f"⬆️ Uploaded: <b>{_e(c.title)}</b>\nhttps://youtu.be/{c.youtube_id}"
+                        + (f"\nGoes live {c.publish_at:%d %b %H:%M} UTC" if publish_at else "\nLive now"))
+                    if c.thumb_path and Path(c.thumb_path).exists():
+                        youtube.push_thumbnail(c)  # a refusal is retried by retry_thumbnails()
+                    try:  # Instagram + Facebook (optional module; never blocks YouTube)
+                        from .meta import crosspost, status as meta_status
+
+                        if meta_status()["connected"]:
+                            executor.submit(crosspost, c.id)
+                    except Exception:  # noqa: BLE001
+                        pass
+                except Exception as e:  # noqa: BLE001
+                    s.rollback()
+                    log.warning("after the upload of clip %s: %s", c.id, str(e)[:200])
             c.attempted_at = utcnow()
             used += 1
             s.commit()
+
+
+def _late_slot(s, c, now, late_next: dict):
+    """Publish time for a video whose own time has already passed: at least 20 minutes from now, an hour after the
+    overdue video of the same channel handled just before, and not within 45 minutes of another video of that channel
+    that is already scheduled."""
+    dest = c.destination_id
+    t = max(now + timedelta(minutes=20), late_next.get(dest, now))
+    near = [x for (x,) in s.query(Clip.publish_at).filter(
+        Clip.destination_id == dest, Clip.id != c.id, Clip.publish_at.isnot(None),
+        Clip.status.in_(("queued", "uploading", "uploaded")), Clip.publish_at > now)]
+    for _ in range(96):  # at most 24 hours ahead
+        if not any(abs((x - t).total_seconds()) < 45 * 60 for x in near):
+            break
+        t += timedelta(minutes=15)
+    late_next[dest] = t + timedelta(hours=1)
+    return t
 
 
 def _ensure_thumb(s, c, p):
@@ -502,6 +534,16 @@ def _tracked(key: str, fn):
     return run
 
 
+def _submit_once(fn):
+    """The timer only queues the job (the one worker runs it); a job that is still waiting or running for this
+    customer is not queued a second time, so a long render can not pile up a line of identical source rounds."""
+    from . import jobs as _jobs, tenant as _t
+
+    if None in _jobs.queued(fn.__name__, _t.current()):
+        return None
+    return executor.submit(fn)
+
+
 def start():
     global SCH
     for_each_customer(recover)()
@@ -556,7 +598,7 @@ def start():
     # Budget: a customer on the owner's Google project spends only what the owner's due uploads leave (quota.shared_room)
     add(process_queue, "interval", minutes=1, max_instances=1, coalesce=True)
     # check often; each source runs only when its own interval has passed (deploys can't reset or pause this)
-    add(lambda: executor.submit(autopilot_tick), "interval", minutes=15, max_instances=1, coalesce=True,
+    add(lambda: _submit_once(autopilot_tick), "interval", minutes=15, max_instances=1, coalesce=True,
                 next_run_time=datetime.now(timezone.utc) + timedelta(minutes=5))
     add(sweep_stale, "interval", minutes=15, max_instances=1, coalesce=True)
     # Telegram remote control (standalone: does nothing until it is set up)

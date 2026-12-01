@@ -71,20 +71,45 @@ class _LoggingExecutor(ThreadPoolExecutor):
     """Background jobs must never fail silently: log every exception with its job name."""
 
     def submit(self, fn, /, *args, **kwargs):
+        return self._submit(fn, args, kwargs, None)
+
+    def _submit(self, fn, args, kwargs, since):
         from . import tenant
 
         tid, name = tenant.current(), getattr(fn, "__name__", repr(fn))
         mark = (tid, name, args[0] if args and isinstance(args[0], (int, str)) else None)
+        since = since or time.time()
         with _rlock:
             _queued[mark] = _queued.get(mark, 0) + 1
 
         def as_tenant():  # the job sees the same customer's database and files as the code that queued it
-            waited = 0
-            while not enter(tid):  # that copy is being restored from a backup: run on the restored data afterwards
-                time.sleep(1)
-                waited += 1
-                if waited > 1800:
+            if not enter(tid):
+                # that copy is being restored from a backup: its job runs on the restored data afterwards. It must NOT
+                # wait here — this is the one worker, and every other customer's jobs would wait behind it. It goes
+                # back in the line a few seconds later (still counted as queued meanwhile, for the watchdog).
+                if time.time() - since > 1800:
                     raise RuntimeError("waited too long for a restore to finish")
+                with _rlock:
+                    _queued[mark] = _queued.get(mark, 0) + 1
+
+                def again():
+                    try:
+                        with tenant.use(tid):
+                            self._submit(fn, args, kwargs, since)
+                    except BaseException:  # noqa: BLE001  (the executor was shut down)
+                        pass
+                    finally:
+                        with _rlock:
+                            n = _queued.get(mark, 0) - 1
+                            if n > 0:
+                                _queued[mark] = n
+                            else:
+                                _queued.pop(mark, None)
+
+                t = threading.Timer(3.0, again)
+                t.daemon = True
+                t.start()
+                return None
             with _rlock:
                 _live[tid] = _live.get(tid, 0) + 1
             try:
