@@ -96,6 +96,7 @@ TRANSIENT = re.compile(
     r"ConnectError|ReadError|WriteError|Temporary failure in name resolution|Name or service not known|"
     r"Network is unreachable|Max retries exceeded|EOF occurred|SSLError|BrokenPipe|IncompleteRead|rateLimitExceeded|"
     r"getaddrinfo failed", re.I)
+HELPER_FETCH = re.compile(r"helper PC could not get this video.*(?:bot check|YouTube blocked this server)", re.I | re.S)
 DISK_FULL = re.compile(r"No space left on device|Errno 28|disk (?:is )?full", re.I)
 
 _locks: dict[int, threading.Lock] = {}
@@ -278,6 +279,8 @@ def classify(error) -> str | None:
     low = e.lower()
     if HELPER_NOTE.lower() in low:
         return "helper"
+    if HELPER_FETCH.search(e) and not any(w in low for w in NEVER if w != "blocked"):
+        return "helper"  # the helper PC's download was bot-checked: a passing reason, tried again once a helper is online
     if any(w in low for w in NEVER):
         return None
     return "transient" if PASSING.search(e) else None

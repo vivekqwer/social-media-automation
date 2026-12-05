@@ -362,6 +362,27 @@ def kind_of(c: Clip, p: Project | None) -> str:
     return "tech" if c.pc_item_id or (p is not None and p.mode in ("original", "film")) else "full"
 
 
+def moment_taken(s, project_id, did, start, end) -> bool:
+    """Before a clip is made: does a made / waiting / uploaded clip of this video for this channel already cover this
+    moment (same >50 % rule as repeat_of)? Then making it again only produces a clip the check rejects."""
+    from .autopilot import LIVE_STATES
+
+    try:
+        start, end = float(start), float(end)
+    except (TypeError, ValueError):
+        return False
+    mine = max(end - start, 0.1)
+    q = s.query(Clip).filter(Clip.project_id == project_id, Clip.status.in_(LIVE_STATES), Clip.removed_at.is_(None),
+                             Clip.start < end, Clip.end > start)
+    for o in q.all():
+        if (o.destination_id or 0) != (did or 0):
+            continue
+        over = min(end, float(o.end or 0)) - max(start, float(o.start or 0))
+        if over > 0.5 * max(min(mine, float(o.end or 0) - float(o.start or 0)), 0.1):
+            return True
+    return False
+
+
 def repeat_of(s, c: Clip) -> int | None:
     """An older clip of the same source video for the same channel covering the same moment (made, waiting or on
     YouTube). The older one keeps its place; a re-upload of a deleted video is not a repeat."""
