@@ -35,7 +35,7 @@ ONCE_KEY = "creator_discovery_once"  # the owner's copy: the one big round after
 SWITCH = "creators.discover"
 DAILY = 5  # new creators a day by themselves (the inbox's own limit, permissions.PER_DAY)
 BIG = 25  # "Find food creators now" / the one-time round
-SEARCHES_DAILY = 1
+SEARCHES_DAILY = 2  # a second search when the first found nobody with a public e-mail
 SEARCHES_BIG = 4
 MIN_VIEWS = 50_000
 MIN_SECONDS = 90  # clips are cut from real videos, never other people's Shorts
@@ -210,14 +210,30 @@ def _videos(ids: list[str]) -> list[dict]:
 
 
 def search_block() -> str:
-    """'' = one search (100 units) may be made now; else why not."""
+    """'' = one search (100 units) may be made now; else why not.
+    The owner and accounts with their own Google keys: the day's search budget stays (topic sources use it), but this
+    search is allowed ONE more search on top of it, and it only waits when it would take the room of an upload that
+    still fits today (uploads load the day's units right after the 1:30 PM IST reset, so the old "keep it for the
+    waiting uploads" rule starved discovery for a week: 0 searches). Accounts on the owner's shared project keep
+    the fair-turn rules of quota.search_block."""
     from . import permissions, quota
 
-    why = quota.search_block()
-    if why:
-        return why
-    if not permissions._budget_ok(quota.COST["search"] + quota.COST["read"]):
-        return "today's YouTube budget is kept for the uploads that wait"
+    if quota.on_shared_budget():
+        why = quota.search_block()
+        if why:
+            return why
+        if not permissions._budget_ok(quota.COST["search"] + quota.COST["read"]):
+            return "today's YouTube budget is kept for the uploads that wait"
+        return ""
+    cost = quota.COST["search"] + quota.COST["read"]
+    if quota.spent_on_search() + quota.COST["search"] > quota.SEARCH_BUDGET + quota.COST["search"]:
+        return "today's YouTube search budget is used (it resets at 1:30 PM IST)"
+    left = quota.DAILY_UNITS - quota.used()
+    fits = lambda units: max(0, (units - quota.RESERVE // 2) // quota.UPLOAD_COST)  # noqa: E731  (uploads that fit)
+    if fits(left - cost) < fits(left):
+        return "today's YouTube budget is kept so every upload that fits today still fits (more after the 1:30 PM IST reset)"
+    if left - cost < quota.RESERVE // 2:
+        return "today's YouTube budget is used (it resets at 1:30 PM IST)"
     return ""
 
 
@@ -330,7 +346,7 @@ def _extra(n: dict, how: str, query: str = "") -> dict:
             "found_query": query[:80], "mail_about": n["about"]}
 
 
-def _add(n: dict, picks: list[dict], how: str, limit: int) -> list[dict]:
+def _add(n: dict, picks: list[dict], how: str, limit: int, need_email: bool = False, status: dict | None = None) -> list[dict]:
     """Put the best creators in the inbox (public e-mail in the channel description first), each with a mail about
     their exact video. Returns the creators added."""
     from . import permissions
@@ -338,7 +354,10 @@ def _add(n: dict, picks: list[dict], how: str, limit: int) -> list[dict]:
     if not picks or limit <= 0:
         return []
     picks = sorted(picks, key=lambda r: (_indian(r), int(r.get("views") or 0)), reverse=True)[:50]
-    emails = permissions.lookup_emails([r["channel_id"] for r in picks])  # 1 unit for 50 channels
+    st = status if status is not None else {}
+    emails = permissions.lookup_emails([r["channel_id"] for r in picks], force=need_email, status=st)  # 1 unit for 50 channels
+    if need_email and st.get("failed"):
+        return []  # could not look (budget / YouTube error): nobody is dropped for "no e-mail", the round tries again later
     picks.sort(key=lambda r: (bool(emails.get(r["channel_id"])), _indian(r), int(r.get("views") or 0)), reverse=True)
     known = set(permissions._load())
     added = []
@@ -347,6 +366,8 @@ def _add(n: dict, picks: list[dict], how: str, limit: int) -> list[dict]:
             break
         if r["channel_id"] in known:
             continue
+        if need_email and not emails.get(r["channel_id"]):
+            continue  # nobody to write to: not added (the inbox fills with creators that can really be mailed)
         c = permissions.add_creator(r["channel_id"], r.get("channel") or "", r["video_id"], r.get("title") or "",
                                     int(r.get("views") or 0), emails.get(r["channel_id"]) or "",
                                     extra=_extra(n, how, r.get("query") or ""))
@@ -382,8 +403,9 @@ def discover(limit: int = DAILY, searches: int = SEARCHES_DAILY, how: str = "dai
     out["niche"] = n["label"]
     known = known_creators()
     added: list[dict] = []
+    lookup: dict = {}  # {"failed": True} when an e-mail lookup could not be made
     picks = _best_per_creator(n, _free_rows(), known, out["skipped"])
-    added += _add(n, picks, how, limit)
+    added += _add(n, picks, how, limit, need_email=True, status=lookup)
     known |= {c["channel_id"] for c in added}
     v = _load()
     pos = int(v.get("qpos") or 0)
@@ -409,7 +431,7 @@ def discover(limit: int = DAILY, searches: int = SEARCHES_DAILY, how: str = "dai
         out["searched"].append(q)
         rows = [dict(r, query=q) for r in _videos([i for i in ids if i])]
         picks = _best_per_creator(n, rows, known, out["skipped"])
-        new = _add(n, picks, how, limit - len(added))
+        new = _add(n, picks, how, limit - len(added), need_email=True, status=lookup)
         added += new
         known |= {c["channel_id"] for c in new}
     v = _load()
@@ -418,7 +440,7 @@ def discover(limit: int = DAILY, searches: int = SEARCHES_DAILY, how: str = "dai
     out["added"] = [c.get("name") or c["channel_id"] for c in added]
     out["creators"] = added
     _note_day(found=len(added), searches=len(out["searched"]), queries=out["searched"], note=out["note"], how=how,
-              done=bool(out["searched"]) or len(added) >= limit)
+              done=(bool(out["searched"]) and not lookup.get("failed")) or len(added) >= limit)
     if added:
         permissions.submit_once(permissions.email_round)  # their e-mail is looked up right away (not on the render worker)
         _tell(n, added, "found today" if how == "daily" else how)
