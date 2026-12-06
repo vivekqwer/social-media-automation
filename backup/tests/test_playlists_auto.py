@@ -39,7 +39,9 @@ youtube.comment_client = lambda i: Y()
 comments.uploads_waiting = lambda: 0
 quota.can_update = lambda n=0: True
 quota.spend = lambda *a, **k: None
-creator_discovery.niche_now = lambda: {"food": True, "dest_id": did}
+from app import niche_guard
+P = {"label": "Indian food", "stems": niche_guard._stems("food street kebab burger biryani chaat"), "typical": set(), "indian": True}
+creator_discovery.niche_now = lambda: {"food": True, "dest_id": did, "prof": P}
 r = pa.playlists_due()
 ok(sorted(made) == ["Desi Snacks", "Indian Street Food", "Viral Food"], "the 3 missing playlists are made, the existing one reused: " + str(made))
 ok(sorted(added) == [("PL_Indian Street Food", "a2"), ("PL_existing", "a1")] or sorted(added) == sorted([("PL_existing", "a1"), ("PL_Indian Street Food", "a2")]), "two near videos added to the right playlists: " + str(added))
@@ -47,5 +49,12 @@ ok(r["added"] == 2, "result counts: " + str(r))
 added.clear(); made.clear()
 r = pa.playlists_due()
 ok(not added and not made, "a second round adds nothing twice and makes nothing twice")
+with SessionLocal() as s:
+    p2 = Project(url="u", video_id="v2", title="McDonald's Burgers: Fast Food or Slow Poison?", channel="c", mode="cc"); s.add(p2); s.flush()
+    s.add(Clip(project_id=p2.id, start=0, end=20, status="uploaded", destination_id=did, title="McDonald Burgers", tags=["food"],
+               youtube_id="off1", publish_at=utcnow() - timedelta(days=1))); s.commit()
+added.clear()
+pa.playlists_due()
+ok(not any(v == "off1" for _, v in added), "an off-topic video is not put in a playlist")
 creator_discovery.niche_now = lambda: {"food": False, "dest_id": did}
 ok(pa.playlists_due().get("skipped") == "not a food channel", "only a food channel")

@@ -84,11 +84,21 @@ def playlists_due() -> dict:
     done_today = int(get_setting(dkey) or 0)
     now = utcnow()
     with SessionLocal() as s:
+        from . import niche_guard
+        from .db import Project
+
+        def off(c):  # an off-topic video (McDonald's, Dubai falafel...) never goes into a playlist
+            try:
+                pr = s.get(Project, c.project_id)
+                return bool(niche_guard.why_off(n["prof"], (pr.title if pr else "") or c.title or "", list(c.tags or [])))
+            except Exception:  # noqa: BLE001
+                return False
+
         rows = [(c.id, c.youtube_id, c.title, list(c.tags or [])) for c in s.query(Clip).filter(
             Clip.status == "uploaded", Clip.youtube_id.isnot(None), Clip.destination_id == did, Clip.removed_at.is_(None),
             Clip.kept_private.isnot(True), Clip.publish_at.isnot(None), Clip.publish_at <= now + AHEAD)
             .order_by(Clip.publish_at.desc()).limit(200).all()
-            if not (c.kw or {}).get("playlist") and not (c.kw or {}).get("film")]
+            if not (c.kw or {}).get("playlist") and not (c.kw or {}).get("film") and not off(c)]
     out = {"added": 0, "left": len(rows)}
     if not rows or done_today >= DAILY_ADDS:
         return out
