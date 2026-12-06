@@ -21,6 +21,7 @@ New videos: autopilot._process_video skips an off-topic video before it becomes 
 """
 import json
 import logging
+import re
 
 from sqlalchemy import update
 
@@ -106,6 +107,27 @@ def set_words(dest_id: int, words: str) -> dict:
     return d
 
 
+INDIAN_WORDS = set("""indian india desi bharat hindi mumbai delhi kolkata chennai hyderabad bangalore bengaluru lucknow punjab
+    punjabi gujarat gujarati rajasthan rajasthani bengali bengal kerala tamil telugu kashmir amritsar jaipur varanasi surat
+    ahmedabad pune nagpur indore bhopal patna odisha bihar assam goa maharashtra south north biryani momos momo chaat samosa
+    dosa idli paneer tikka paratha parantha roti curry dal dhaba thali mithai vada pav bhaji puri golgappa gol gappa chole
+    bhature jalebi gulab jamun kulcha kachori sabzi litti chokha haleem rabri falooda tandoori naan rajma pulao khichdi upma
+    poha uttapam misal bhel sev dahi papdi lassi thandai nihari korma rogan josh kheer ladoo laddu barfi rasgulla rasmalai
+    kulfi halwa masala makhani kadai keema handi malpua bhurji vorta omelet chaap kathi roll rolls pakora pakoda pakode aloo
+    tikki chai sharbat sambar sambhar vadapav khaman dhokla thepla poli bonda murukku ghee tadka dum lallan bhatura chowmein
+    maggi""".split())
+_DEVA = re.compile(r"[ऀ-ॿ]")
+
+
+def indian_ok(title, tags) -> bool:
+    """A channel for INDIAN food: the source video says so — Hindi script, India / an Indian city or state, or an Indian
+    dish word. "Dubai kebabs", "McDonald's burgers" and "Iran street food" share the word food but are not it."""
+    text = " ".join([str(title or "")] + [str(t) for t in list(tags or [])[:12]])
+    if _DEVA.search(text):
+        return True
+    return bool(set(re.findall(r"[a-z]+", text.lower())) & INDIAN_WORDS)
+
+
 def profile(s, dest_id: int) -> dict | None:
     """The niche of one channel: {"label", "stems", "typical": creators} — None when it has no niche."""
     from . import niches
@@ -149,7 +171,10 @@ def profile(s, dest_id: int) -> dict | None:
         n[1] += int(on)
     typical = {u for u, (n, good) in seen.items() if n >= TYPICAL_MIN and good * 2 >= n}
     # words the Super Admin typed are the rule: a creator who sometimes posts on topic does not bring the rest along
-    return {"label": ", ".join(dict.fromkeys(labels))[:120], "stems": stems, "typical": set() if typed else typical}
+    indian = bool(re.search(r"indian?|desi", (typed or "") + " " + " ".join(labels), re.I)) and "food" in (
+        (typed or "") + " ".join(labels)).lower()  # a channel for Indian FOOD: the source must be Indian food too
+    return {"label": ", ".join(dict.fromkeys(labels))[:120], "stems": stems, "typical": set() if typed else typical,
+            "indian": indian}
 
 
 def _video_stems(title, tags) -> set:
@@ -166,6 +191,8 @@ def why_off(prof: dict | None, title: str, tags, creator_url: str | None = None,
     if not words:
         return ""  # nothing to judge by: keep it
     if words & prof["stems"]:
+        if prof.get("indian") and not indian_ok(title, tags):
+            return "Its source video (“" + str(title or "")[:70] + "”) is food, but not Indian food (this channel is Indian food)."
         return ""
     return "Its source video (“" + str(title or "")[:70] + "”) shares no topic word with the channel's niche."
 

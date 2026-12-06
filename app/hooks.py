@@ -276,6 +276,37 @@ def _shorten(topic: str, n: int) -> str:
     return " ".join(words)
 
 
+def _frame(tpl: str) -> tuple:
+    """The fixed words of a template before and after the topic ("Is This The Best", "Ever?"), emoji removed, lower case."""
+    pre, _s, post = tpl.partition("{t}")
+    clean = lambda x: " ".join(_EMOJI.sub(" ", x).lower().split())  # noqa: E731
+    return clean(pre), clean(post)
+
+
+def _frame_used(tpl: str, recent: str) -> bool:
+    pre, post = _frame(tpl)
+    if not pre and not post:
+        return False
+    for line in recent.splitlines():
+        i = line.find(pre) if pre else 0
+        if i >= 0 and (not post or line.find(post, i + len(pre)) >= 0):
+            return True
+    return False
+
+
+def _recent_titles(clip: Clip, n: int = 12) -> str:
+    """The channel's last n titles (not this clip's own), one lower-case text: a template whose fixed words are in it is
+    skipped, so the same "Is This The Best … Ever?" does not come back every day."""
+    try:
+        with SessionLocal() as s:
+            q = s.query(Clip.title).filter(Clip.destination_id == getattr(clip, "destination_id", None),
+                                           Clip.id != (getattr(clip, "id", None) or 0), Clip.title.isnot(None))
+            rows = q.order_by(Clip.id.desc()).limit(n).all()
+        return chr(10).join(" ".join(_EMOJI.sub(" ", str(r[0])).lower().split()) for r in rows)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def hook_title(project: Project, clip: Clip, lang: str = "en", lead: str | None = None, hint: str | None = None,
                rank: int | None = None) -> str:
     """A short hook title for one clip (deterministic: the same clip always gets the same title)."""
@@ -294,15 +325,19 @@ def hook_title(project: Project, clip: Clip, lang: str = "en", lead: str | None 
     rank = sibling_rank(clip) if rank is None else rank
     start = (_key_hash(project.video_id or project.title or "") + rank) % len(pool)
     best = None
-    for k in range(len(pool)):  # this clip's own template first; one that keeps the title short if it is too long
-        tpl = pool[(start + k) % len(pool)]
+    recent = _recent_titles(clip)
+    order = [pool[(start + k) % len(pool)] for k in range(len(pool))]
+    fresh = [tp for tp in order if not _frame_used(tp, recent)]  # a frame the channel did not use in its last titles
+    tries = 0
+    for tpl in fresh + [tp for tp in order if tp not in fresh]:  # unused frames first, then this clip's own order
         room = AIM - len(tpl.replace("{t}", ""))
         t = tpl.replace("{t}", _shorten(topic, max(room, 12)))
         if best is None:
             best = t
         if len(t) <= AIM:
             return t
-        if k >= 2:
+        tries += 1
+        if tries >= 3:
             break
     return (best or topic)[:HARD_MAX].rstrip()
 
