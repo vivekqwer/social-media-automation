@@ -710,6 +710,9 @@ def start():
     from .playlists_auto import playlists_due  # owner food channel: its four playlists, a few videos added a day
     add(playlists_due, "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=27))
+    from .perf_order import reorder_due  # the waiting line in the order of what gets views (once a day, no YouTube call)
+    add(reorder_due, "interval", hours=1, max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=33))
     from .niche_guard import guard_due
     add(when_on("niche.guard", guard_due), "interval", hours=6, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=16))  # one topic per channel: park off-topic waiting clips

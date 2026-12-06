@@ -31,6 +31,8 @@ MIN_LEN = 8.0
 MIG_LEN = "mig_clip_len_20"
 MIG_POSTS = "mig_posts_per_day_2"
 MIG_FIVE = "mig_posts_per_day_5"
+MIG_US = "mig_us_times"
+US_TIMES = "18:00, 22:30, 01:30, 05:30, 07:30"  # IST: 8:30 am, 12:00, 3:00 pm, 7:00 pm, 9:00 pm in New York (and evening in India)
 POSTS_KEY = "posts_per_day"  # {"n", "times", "at"}
 IST = -330  # JS getTimezoneOffset() of India
 TIMES = {1: "18:00", 2: "13:00, 19:00", 3: "10:00, 14:00, 19:00", 4: "10:00, 13:00, 16:00, 19:00",
@@ -234,6 +236,27 @@ def migrate_five(background: bool = True) -> dict:
     return {"done": True, **res}
 
 
+def migrate_us_times() -> dict:
+    """Owner (2026-12-06): USA first, Indians second. Once: 5 a day at US-friendly times; the waiting clips that are not on
+    YouTube yet move onto them (no YouTube call; clips due within 48 h and videos already on YouTube keep their time)."""
+    if get_setting(MIG_US):
+        return {"done": False, "why": "already done"}
+    if not get_setting(MIG_FIVE):
+        return {"done": False, "why": "five a day not set yet"}
+    with SessionLocal() as s:
+        has = s.query(Channel).filter((Channel.kind.is_(None)) | (Channel.kind != "viral")).count()
+    if not has:
+        return {"done": False, "why": "no sources yet"}
+    res = set_posts_per_day(5, US_TIMES, IST)
+    try:
+        res["respaced"] = respace_waiting(ahead=True)
+    except Exception:  # noqa: BLE001
+        log.exception("US times: re-spacing the waiting clips failed")
+        return {"done": False, "why": "re-spacing failed"}  # tried again at the next start
+    set_setting(MIG_US, json.dumps({"at": utcnow().isoformat() + "Z", **res}, default=str))
+    return {"done": True, **res}
+
+
 def migrate_owner() -> dict:
     """At start-up, the owner's copy only. Never raises."""
     from . import tenant
@@ -246,6 +269,7 @@ def migrate_owner() -> dict:
                 out["clip_len"] = migrate_clip_len()
             out["five"] = migrate_five()  # 5 a day from today (once); when the budget cannot hold it, the 2 a day below
             out["posts"] = migrate_posts()
+            out["us"] = migrate_us_times()
     except Exception:  # noqa: BLE001
         log.exception("tune-ups at start-up")
     return out
