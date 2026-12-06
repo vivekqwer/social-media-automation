@@ -213,7 +213,7 @@ def comment_client(dest_id: int):
 
 def upload(dest_id: int | None, path: str, title: str, description: str, tags: list[str], publish_at=None) -> str:
     body = {
-        "snippet": {"title": title[:100], "description": description, "tags": tags, "categoryId": "24"},
+        "snippet": {"title": title[:100], "description": description, "tags": tags, "categoryId": "22"},
         "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
     }
     if publish_at:
