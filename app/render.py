@@ -53,10 +53,10 @@ def build_ass(cues: list, style: dict, W: int, H: int, path: Path, overlays: lis
         text = ass_text(c.get("t", ""))
         if text:
             lines.append(f"Dialogue: 0,{_ass_time(float(c['s']))},{_ass_time(float(c['e']))},Default,,0,0,0,,{text}")
-    if credit:  # small, always-visible credit to the original creator (top-left)
+    if credit:  # small, always-visible credit to the original creator (top-left, below the phone's back-arrow row: 11.5% down)
         csz = max(18, int(H * 0.022))
         ctext = ass_text(credit).replace("\\N", " ")
-        lines.append(f"Dialogue: 2,0:00:00.00,9:59:59.00,Default,,0,0,0,,{{\\an7\\pos({int(W * 0.03)},{int(H * 0.025)})\\fs{csz}\\bord2\\shad0\\c&HFFFFFF&\\1a&H30&}}{ctext}")
+        lines.append(f"Dialogue: 2,0:00:00.00,9:59:59.00,Default,,0,0,0,,{{\\an7\\pos({int(W * 0.03)},{int(H * 0.115)})\\fs{csz}\\bord2\\shad0\\c&HFFFFFF&\\1a&H30&}}{ctext}")
     if banner and banner.get("lines"):  # the title on every frame: first line white, second yellow
         parts = [ass_text(x).replace("\\N", " ") for x in banner["lines"]]
         text = parts[0] + ("\\N{\\c&H00D7FF&}" + parts[1] if len(parts) > 1 else "")
