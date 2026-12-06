@@ -347,6 +347,20 @@ _PRICE_AFTER = re.compile(r"\b(\d{1,5})\s?(?:rs\b|rupees?\b|/-)", re.I)
 TAG_MAX = 100  # YouTube's title limit; the hashtags only go on when they fit
 
 
+_CITIES = ("agra", "delhi", "mumbai", "kolkata", "hyderabad", "lucknow", "indore", "jaipur", "amritsar", "varanasi",
+           "banaras", "patna", "ahmedabad", "surat", "pune", "nagpur", "bhopal", "kanpur", "chennai", "bangalore", "bengaluru",
+           "chandigarh", "ludhiana", "jodhpur", "udaipur", "ranchi", "nashik", "vadodara", "rajkot")
+
+
+def _place(title: str, topic: str) -> str:
+    """The Indian city named in the source title, written like a title, unless the topic already holds it ('')."""
+    low = (title or "").lower()
+    for c in _CITIES:
+        if re.search(r"(?<![a-z])" + c + r"(?![a-z])", low) and c not in (topic or "").lower():
+            return c.title()
+    return ""
+
+
 def _price(title: str) -> str:
     m = _PRICE.search(title or "") or _PRICE_AFTER.search(title or "")
     return m.group(1) if m else ""
@@ -375,10 +389,13 @@ def hook_title(project: Project, clip: Clip, lang: str = "en", lead: str | None 
         if lang == "en":
             price = _price(str(project.title or ""))
             topic, kind = topic_phrase(project, lead, hint if hint is not None else ((getattr(clip, "kw", None) or {}).get("hint") or ""))
-            if price and kind == "noun" and topic and 6 <= len(topic) <= 36 and "₹" not in base:
-                cand = f"{topic} for ₹{price} 😱"
-                if len(cand) <= AIM:
-                    base = cand
+            if price and kind == "noun" and topic and 6 <= len(topic) <= 36 and "₹" not in base and not re.search(r"(?<!\d)" + price + r"(?!\d)", topic):
+                place = _place(str(project.title or ""), topic)
+                for t in ((f"{place} Famous {topic}",) if place else ()) + (topic,):
+                    cand = f"{t} for ₹{price} 😱"
+                    if len(cand) <= AIM:
+                        base = cand
+                        break
         tags = ["#shorts"]
         dish = _dish_tag(project, base)
         if dish and dish.lower() not in base.lower():

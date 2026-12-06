@@ -46,7 +46,10 @@ POPULAR_DEPTH = 100  # a permission source with pick "popular" ranks this many o
 
 FOOD_QUERIES = ["indian street food", "mumbai street food", "delhi street food", "famous street food india",
                 "food vlog hindi", "street food", "kolkata street food", "famous food india", "hyderabad street food",
-                "indian street food vlog", "स्ट्रीट फूड", "amritsar street food"]
+                "indian street food vlog", "स्ट्रीट फूड", "amritsar street food",
+                # vendor + price videos: the vendor talks, the price starts the talk (viral Indian food Shorts, Dec 2026)
+                "street food india under 50 rupees", "famous street food vendor india", "street food india 20 rupees",
+                "agra street food", "lucknow street food", "indore street food"]
 INDIA_RE = re.compile(r"\b(india|indian|desi|bharat|mumbai|delhi|kolkata|hyderabad|bangalore|bengaluru|chennai|lucknow|"
                       r"indore|jaipur|amritsar|punjab|punjabi|varanasi|banaras|patna|ahmedabad|surat|pune|nagpur|"
                       r"bhopal|kanpur|agra|kerala|gujarat|bihar|hindi|dhaba|thali)\b|[ऀ-ॿ]", re.I)
