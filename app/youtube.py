@@ -318,6 +318,31 @@ def set_publish_time(dest_id: int, video_id: str, when) -> dict:
     return {"changed": True, "was": was}
 
 
+def set_tags(dest_id: int, video_id: str, tags: list[str]) -> dict:
+    """Replace the tags of one of my scheduled (private + publishAt) videos: videos.list part=snippet,status (1 unit),
+    videos.update part=snippet (50 units) with title / description / category sent back unchanged. Raises NotScheduled
+    when the video is gone or already public (nothing is changed then), NeedsReconnect with an older login."""
+    yt = comment_client(dest_id)
+    r = yt.videos().list(part="snippet,status", id=video_id, maxResults=1).execute()
+    quota.spend("read")
+    items = r.get("items") or []
+    if not items:
+        raise NotScheduled("The video is no longer on YouTube.")
+    st = items[0].get("status") or {}
+    if st.get("privacyStatus") != "private" or not st.get("publishAt"):
+        raise NotScheduled("The video is not scheduled any more.")
+    sn = items[0].get("snippet") or {}
+    body = {"id": video_id, "snippet": {"title": sn.get("title", ""), "description": sn.get("description", ""),
+                                        "categoryId": sn.get("categoryId") or "24",
+                                        "tags": list(dict.fromkeys([*(sn.get("tags") or []), *tags]))[:60]}}  # tags added by hand in Studio stay
+    for k in ("defaultLanguage", "defaultAudioLanguage"):
+        if sn.get(k):
+            body["snippet"][k] = sn[k]
+    quota.spend("update")
+    yt.videos().update(part="snippet", body=body).execute()
+    return {"changed": True}
+
+
 def _email_from(creds) -> str | None:
     """Verified e-mail of the signed-in Google account, from the OpenID id_token."""
     try:

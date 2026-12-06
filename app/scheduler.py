@@ -701,6 +701,9 @@ def start():
     from .tuneups import pull_forward_due  # posts a day from today: scheduled videos to earlier free slots (uploads first)
     add(pull_forward_due, "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=19))
+    from .daily_trend import daily_due  # owner's copy: today's USA-first food keywords on videos that go live soon
+    add(daily_due, "interval", hours=1, max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=23))
     from .niche_guard import guard_due
     add(when_on("niche.guard", guard_due), "interval", hours=6, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=16))  # one topic per channel: park off-topic waiting clips
