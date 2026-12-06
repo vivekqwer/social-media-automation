@@ -1,0 +1,51 @@
+"""The food channel's four playlists, made and filled by themselves (app/playlists_auto.py)."""
+import os, sys, tempfile
+from datetime import timedelta
+d = tempfile.mkdtemp(); os.environ["DATA_DIR"] = d; os.environ["DATABASE_URL"] = "sqlite:///" + d.replace("\\", "/") + "/t.db"
+os.environ["APP_PASSWORD"] = "owner-test-pass-88"; os.environ["KEYWORDS_OFFLINE"] = "1"
+sys.path.insert(0, os.environ.get("RS_CODE", r"D:\fix-safe"))
+from app import main, playlists_auto as pa, creator_discovery, quota, youtube, comments, db  # noqa: E402,F401
+from app.db import SessionLocal, Clip, Project, Destination, utcnow  # noqa: E402
+db.Base.metadata.create_all(db.engine)
+ok = lambda c, m: print(("PASS " if c else "FAIL ") + m, flush=True)
+
+ok(pa.pick("Soft Idli Recipe - South Indian Breakfast") == "Easy Recipes", "recipe -> Easy Recipes")
+ok(pa.pick("Pindi Chole Bhature at Rajan Ji, Delhi") == "Indian Street Food", "plain street food -> Indian Street Food")
+ok(pa.pick("Helicopter Bhel of Mumbai") == "Desi Snacks", "bhel -> Desi Snacks")
+ok(pa.pick("You Won't Believe This Street Food") == "Viral Food", "viral wording -> Viral Food")
+
+with SessionLocal() as s:
+    dest = Destination(name="T"); s.add(dest); s.flush()
+    p = Project(url="u", video_id="v1", title="t", channel="c", mode="cc"); s.add(p); s.flush()
+    now = utcnow()
+    mk = lambda t, off, st="uploaded", vid=None: Clip(project_id=p.id, start=0, end=20, status=st, destination_id=dest.id, title=t,
+                                                     youtube_id=vid, publish_at=now + timedelta(hours=off))
+    s.add_all([mk("Idli Recipe", 5, vid="a1"), mk("Chole Bhature Delhi", 10, vid="a2"), mk("Far future", 24 * 10, vid="a3"),
+               mk("Not uploaded", 3, "queued")]); s.commit()
+    did = dest.id
+made, added = [], []
+class Req:
+    def __init__(s, v): s.v = v
+    def execute(s): return s.v
+class PL:
+    def list(s, **k): return Req({"items": [{"id": "PL_existing", "snippet": {"title": "Easy Recipes"}}]})
+    def insert(s, **k): made.append(k["body"]["snippet"]["title"]); return Req({"id": "PL_" + k["body"]["snippet"]["title"]})
+class PI:
+    def insert(s, **k): added.append((k["body"]["snippet"]["playlistId"], k["body"]["snippet"]["resourceId"]["videoId"])); return Req({})
+class Y:
+    def playlists(s): return PL()
+    def playlistItems(s): return PI()
+youtube.comment_client = lambda i: Y()
+comments.uploads_waiting = lambda: 0
+quota.can_update = lambda n=0: True
+quota.spend = lambda *a, **k: None
+creator_discovery.niche_now = lambda: {"food": True, "dest_id": did}
+r = pa.playlists_due()
+ok(sorted(made) == ["Desi Snacks", "Indian Street Food", "Viral Food"], "the 3 missing playlists are made, the existing one reused: " + str(made))
+ok(sorted(added) == [("PL_Indian Street Food", "a2"), ("PL_existing", "a1")] or sorted(added) == sorted([("PL_existing", "a1"), ("PL_Indian Street Food", "a2")]), "two near videos added to the right playlists: " + str(added))
+ok(r["added"] == 2, "result counts: " + str(r))
+added.clear(); made.clear()
+r = pa.playlists_due()
+ok(not added and not made, "a second round adds nothing twice and makes nothing twice")
+creator_discovery.niche_now = lambda: {"food": False, "dest_id": did}
+ok(pa.playlists_due().get("skipped") == "not a food channel", "only a food channel")
