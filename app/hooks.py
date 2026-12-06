@@ -307,7 +307,7 @@ def _recent_titles(clip: Clip, n: int = 12) -> str:
         return ""
 
 
-def hook_title(project: Project, clip: Clip, lang: str = "en", lead: str | None = None, hint: str | None = None,
+def _hook_core(project: Project, clip: Clip, lang: str = "en", lead: str | None = None, hint: str | None = None,
                rank: int | None = None) -> str:
     """A short hook title for one clip (deterministic: the same clip always gets the same title)."""
     lang = lang if lang in TEMPLATES else "en"
@@ -340,6 +340,57 @@ def hook_title(project: Project, clip: Clip, lang: str = "en", lead: str | None 
         if tries >= 3:
             break
     return (best or topic)[:HARD_MAX].rstrip()
+
+
+_PRICE = re.compile(r"(?:₹|\brs\.?|\brupees?\b|\binr\b)\s?(\d{1,5})(?!\d)", re.I)
+_PRICE_AFTER = re.compile(r"\b(\d{1,5})\s?(?:rs\b|rupees?\b|/-)", re.I)
+TAG_MAX = 100  # YouTube's title limit; the hashtags only go on when they fit
+
+
+def _price(title: str) -> str:
+    m = _PRICE.search(title or "") or _PRICE_AFTER.search(title or "")
+    return m.group(1) if m else ""
+
+
+def _dish_tag(project: Project, topic_text: str) -> str:
+    """#dish for the strongest Indian dish word of the source title (the way the big Indian food channels tag), else
+    #indianfood when the source is Indian food, else ''."""
+    from . import niche_guard
+
+    words = re.findall(r"[a-z]+", (str(project.title or "") + " " + topic_text).lower())
+    dish = next((w for w in words if w in niche_guard.INDIAN_WORDS and len(w) > 3 and w not in
+                 ("indian", "india", "desi", "south", "north", "hindi", "bharat", "street")), "")
+    if dish:
+        return "#" + dish
+    return "#indianfood" if niche_guard.indian_ok(project.title, project.tags) else ""
+
+
+def hook_title(project: Project, clip: Clip, lang: str = "en", lead: str | None = None, hint: str | None = None,
+               rank: int | None = None) -> str:
+    """The hook title the big Indian food channels' Shorts also use: a price in the source title becomes the hook
+    ("Pindi Chole Bhature for ₹60 😱"), and "#shorts #dish" go behind it while the 100 characters allow. Every part
+    falls back to the plain hook title."""
+    base = _hook_core(project, clip, lang, lead, hint, rank)
+    try:
+        if lang == "en":
+            price = _price(str(project.title or ""))
+            topic, kind = topic_phrase(project, lead, hint if hint is not None else ((getattr(clip, "kw", None) or {}).get("hint") or ""))
+            if price and kind == "noun" and topic and 6 <= len(topic) <= 36 and "₹" not in base:
+                cand = f"{topic} for ₹{price} 😱"
+                if len(cand) <= AIM:
+                    base = cand
+        tags = ["#shorts"]
+        dish = _dish_tag(project, base)
+        if dish and dish.lower() not in base.lower():
+            tags.append(dish)
+        out = base
+        for tg in tags:
+            if len(out) + 1 + len(tg) <= TAG_MAX and tg.lower() not in out.lower():
+                out += " " + tg
+        return out
+    except Exception:  # noqa: BLE001  (a title is never lost to the extras)
+        log.exception("hook title extras")
+        return base
 
 
 def applies(project: Project) -> bool:
