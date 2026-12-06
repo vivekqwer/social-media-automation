@@ -156,14 +156,15 @@ def apply_youtube(d: dict, day: str, now=None) -> int:
                 continue
             if (c.yt_state or "ok") not in ("ok", None):
                 continue
-            did, vid, old_tags = c.destination_id, c.youtube_id, list(c.tags or [])
-        tags = None
+            did, vid, old_tags, hand = c.destination_id, c.youtube_id, list(c.tags or []), bool(c.meta_edited)
+        tags, new_title = None, None
         try:
             if not quota.can_update(comments.uploads_waiting()):
                 break
             new_tags = merge_tags(old_tags, pick(d, cid))
-            youtube.set_tags(did, vid, new_tags)
+            res = youtube.set_tags(did, vid, new_tags, edit_title=not hand)  # a hand-edited title is left alone
             tags = new_tags
+            new_title = (res or {}).get("title") if isinstance(res, dict) else None
         except youtube.NeedsReconnect:
             break
         except youtube.NotScheduled:
@@ -191,6 +192,8 @@ def apply_youtube(d: dict, day: str, now=None) -> int:
                 c.kw = kw
                 if tags is not None:
                     c.tags = tags
+                if new_title and new_title != c.title:
+                    c.title = new_title[:100]
                 s.commit()
         done += 1
     return done

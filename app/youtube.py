@@ -318,7 +318,7 @@ def set_publish_time(dest_id: int, video_id: str, when) -> dict:
     return {"changed": True, "was": was}
 
 
-def set_tags(dest_id: int, video_id: str, tags: list[str]) -> dict:
+def set_tags(dest_id: int, video_id: str, tags: list[str], edit_title: bool = True) -> dict:
     """Replace the tags of one of my scheduled (private + publishAt) videos: videos.list part=snippet,status (1 unit),
     videos.update part=snippet (50 units) with title / description / category sent back unchanged. Raises NotScheduled
     when the video is gone or already public (nothing is changed then), NeedsReconnect with an older login."""
@@ -332,15 +332,21 @@ def set_tags(dest_id: int, video_id: str, tags: list[str]) -> dict:
     if st.get("privacyStatus") != "private" or not st.get("publishAt"):
         raise NotScheduled("The video is not scheduled any more.")
     sn = items[0].get("snippet") or {}
-    body = {"id": video_id, "snippet": {"title": sn.get("title", ""), "description": sn.get("description", ""),
-                                        "categoryId": sn.get("categoryId") or "24",
+    title = sn.get("title", "")
+    if edit_title and "#shorts" not in title.lower() and len(title) + 8 <= 100:  # the hashtag the big Shorts channels use (same call, no extra unit)
+        title += " #shorts"
+    cat = sn.get("categoryId") or "22"
+    if cat == "24":  # the system's old default (Entertainment): People & Blogs now; a category picked by hand stays
+        cat = "22"
+    body = {"id": video_id, "snippet": {"title": title, "description": sn.get("description", ""),
+                                        "categoryId": cat,
                                         "tags": list(dict.fromkeys([*(sn.get("tags") or []), *tags]))[:60]}}  # tags added by hand in Studio stay
     for k in ("defaultLanguage", "defaultAudioLanguage"):
         if sn.get(k):
             body["snippet"][k] = sn[k]
     quota.spend("update")
     yt.videos().update(part="snippet", body=body).execute()
-    return {"changed": True}
+    return {"changed": True, "title": title}
 
 
 def _email_from(creds) -> str | None:

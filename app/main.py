@@ -2651,6 +2651,25 @@ class QueueCapIn(BaseModel):
     cap: int = Field(ge=10, le=300)
 
 
+class ReviewAutoIn(BaseModel):
+    hours: float = Field(ge=0, le=168)
+
+
+@app.get("/api/settings/review-auto")
+def review_auto_get():
+    """Hours a clip waits for the owner's approval before it goes up by itself (0 = never by itself)."""
+    from . import review_auto
+
+    return {"hours": review_auto.hours(), "usual": review_auto.DEFAULT_HOURS}
+
+
+@app.post("/api/settings/review-auto")
+def review_auto_set(body: ReviewAutoIn):
+    from . import review_auto
+
+    return {"hours": review_auto.set_hours(body.hours)}
+
+
 @app.get("/api/settings/queue-cap")
 def queue_cap_get():
     from . import autopilot

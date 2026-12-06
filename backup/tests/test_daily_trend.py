@@ -47,7 +47,7 @@ with SessionLocal() as s:
     mk(status="uploaded", youtube_id="ytfar", publish_at=now + timedelta(days=4), tags=["x"], kw={})
     s.commit()
 sent = []
-youtube.set_tags = lambda did, vid, tags: sent.append((vid, tags))
+youtube.set_tags = lambda did, vid, tags, edit_title=True: sent.append((vid, tags))
 quota.can_update = lambda n=0: True
 comments.uploads_waiting = lambda: 0
 r = dt.daily_due()

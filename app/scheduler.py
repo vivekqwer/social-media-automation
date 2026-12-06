@@ -704,6 +704,9 @@ def start():
     from .daily_trend import daily_due  # owner's copy: today's USA-first food keywords on videos that go live soon
     add(daily_due, "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=23))
+    from .review_auto import review_auto_due  # review clips nobody answered in 2 hours go up by themselves
+    add(review_auto_due, "interval", minutes=15, max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=11))
     from .niche_guard import guard_due
     add(when_on("niche.guard", guard_due), "interval", hours=6, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=16))  # one topic per channel: park off-topic waiting clips
