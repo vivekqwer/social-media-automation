@@ -65,6 +65,19 @@ def min_free_gb() -> float:
     return MIN_FREE_GB if tenant.current() == tenant.OWNER else max(MIN_FREE_GB, CUSTOMER_MIN_FREE_GB)
 
 
+def plain_look() -> bool:
+    """Owner's copy: new clips come without the title card + creator's face and without the like/subscribe sticker (28-day
+    Analytics 2026-12-06: 55% swiped away at once; the big Indian food Shorts open on the food). Setting plain_look = "0"
+    brings the old look back for clips made from then on; clips already made keep theirs."""
+    from . import tenant
+    from .db import get_setting
+
+    try:
+        return tenant.current() == tenant.OWNER and (get_setting("plain_look") or "1") != "0"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def review_waiting(s) -> int:
     """Clips of this account waiting for approval: rendered and not queued, or still being made for review."""
     return s.query(Clip).filter((Clip.status == "rendered")
@@ -281,6 +294,8 @@ def _make_clips(s, ch: Channel, p: Project, log: list):
             break
         c = Clip(project_id=p.id, start=m["start"], end=m["end"], aspect=ch.aspect, effects=["fade"],
                  destination_id=ch.destination_id, credit_on=ch.mode != "own")
+        if plain_look():  # the food itself in the first second: no title card + face on top, no "SUBSCRIBED" sticker
+            c.frame_title, c.sub_anim_on = False, False
         if track and fix_on("clips.short"):  # end in a pause of the speech (+-3 s), not in the middle of a word
             better = natural_end(track, float(c.start), float(c.end), p.duration)
             if better:

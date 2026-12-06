@@ -56,3 +56,9 @@ with SessionLocal() as s:
     ok(s.query(Project).filter(Project.video_id == "vidXX").count() == 0, "no empty Project is left behind")
     with SessionLocal() as s2:
         pass
+
+# ---- plain look for new clips (owner's copy)
+from app import tenant
+ok(autopilot.plain_look() is True, "plain look is on by default in the owner's copy")
+set_setting("plain_look", "0")
+ok(autopilot.plain_look() is False, "plain_look = 0 brings the old look back")
