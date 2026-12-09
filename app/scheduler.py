@@ -713,6 +713,9 @@ def start():
     from .perf_order import reorder_due  # the waiting line in the order of what gets views (once a day, no YouTube call)
     add(reorder_due, "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=33))
+    from .digest import digest_due  # one short morning message to the owner: what went live, what is next, what needs a person
+    add(digest_due, "interval", minutes=30, max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=37))
     from .niche_guard import guard_due
     add(when_on("niche.guard", guard_due), "interval", hours=6, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=16))  # one topic per channel: park off-topic waiting clips

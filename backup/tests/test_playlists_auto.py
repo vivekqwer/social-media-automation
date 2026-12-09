@@ -58,3 +58,25 @@ pa.playlists_due()
 ok(not any(v == "off1" for _, v in added), "an off-topic video is not put in a playlist")
 creator_discovery.niche_now = lambda: {"food": False, "dest_id": did}
 ok(pa.playlists_due().get("skipped") == "not a food channel", "only a food channel")
+
+# ---- a playlist deleted in Studio: saved ids are forgotten, the clip is not blamed
+from app.db import get_setting
+with SessionLocal() as s:
+    s.add(Clip(project_id=s.query(Project).first().id, start=0, end=20, status="uploaded", destination_id=did, title="Idli Recipe two",
+               youtube_id="b1", publish_at=utcnow() - timedelta(hours=2))); s.commit()
+class PI2:
+    def insert(s, **k):
+        class R:
+            def execute(s2): raise Exception("HttpError 404 playlistNotFound: playlist")
+        return R()
+class Y2:
+    def playlists(s): return PL()
+    def playlistItems(s): return PI2()
+youtube.comment_client = lambda i: Y2()
+creator_discovery.niche_now = lambda: {"food": True, "dest_id": did, "prof": P}
+r3 = pa.playlists_due()
+print(r3)
+with SessionLocal() as s:
+    c = s.query(Clip).filter(Clip.youtube_id == "b1").one()
+    ok(not (c.kw or {}).get("playlist_fail") and not (c.kw or {}).get("playlist"), "a missing playlist is not counted against the clip")
+ok(not get_setting(f"playlists:{did}"), "saved playlist ids are forgotten when a playlist is gone")

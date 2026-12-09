@@ -52,9 +52,14 @@ def _ids(yt, dest_id: int) -> dict:
         saved = {}
     if all(n in saved for n in NAMES):
         return saved
-    r = yt.playlists().list(part="snippet", mine=True, maxResults=50).execute()
-    quota.spend("read")
-    have = {str((i.get("snippet") or {}).get("title") or "").strip().lower(): i["id"] for i in r.get("items") or []}
+    have, token = {}, None
+    for _page in range(6):  # every page: a channel with many playlists must not get the four made twice
+        r = yt.playlists().list(part="snippet", mine=True, maxResults=50, **({"pageToken": token} if token else {})).execute()
+        quota.spend("read")
+        have.update({str((i.get("snippet") or {}).get("title") or "").strip().lower(): i["id"] for i in r.get("items") or []})
+        token = r.get("nextPageToken")
+        if not token:
+            break
     for n in NAMES:
         if n in saved:
             continue
@@ -94,11 +99,22 @@ def playlists_due() -> dict:
             except Exception:  # noqa: BLE001
                 return False
 
-        rows = [(c.id, c.youtube_id, c.title, list(c.tags or [])) for c in s.query(Clip).filter(
-            Clip.status == "uploaded", Clip.youtube_id.isnot(None), Clip.destination_id == did, Clip.removed_at.is_(None),
-            Clip.kept_private.isnot(True), Clip.publish_at.isnot(None), Clip.publish_at <= now + AHEAD)
-            .order_by(Clip.publish_at.desc()).limit(200).all()
-            if not (c.kw or {}).get("playlist") and not (c.kw or {}).get("film") and not off(c)]
+        from .tuneups import FINE_STATES
+
+        rows, marked = [], False
+        for c in s.query(Clip).filter(
+                Clip.status == "uploaded", Clip.youtube_id.isnot(None), Clip.destination_id == did, Clip.removed_at.is_(None),
+                Clip.kept_private.isnot(True), Clip.publish_at.isnot(None), Clip.publish_at <= now + AHEAD).order_by(Clip.publish_at.desc()).all():
+            kw = c.kw or {}
+            if kw.get("playlist") or kw.get("film") or c.yt_state not in FINE_STATES:
+                continue
+            if off(c):  # marked, so it never takes a place in the line again
+                c.kw = {**kw, "playlist": "skipped-off-topic"}
+                marked = True
+                continue
+            rows.append((c.id, c.youtube_id, c.title, list(c.tags or [])))
+        if marked:
+            s.commit()
     out = {"added": 0, "left": len(rows)}
     if not rows or done_today >= DAILY_ADDS:
         return out
@@ -127,6 +143,9 @@ def playlists_due() -> dict:
             msg = str(e).lower()
             if "quota" in msg:
                 quota.exhaust()
+                break
+            if "playlistnotfound" in msg or "playlist not found" in msg or ("404" in msg and "playlist" in msg):
+                set_setting(f"playlists:{did}", "")  # deleted in Studio: found or made again next round, nothing counted against the clip
                 break
             fail = "duplicate" not in msg  # a video already in the playlist counts as done
             log.warning("playlists: video %s: %s", vid, str(e)[:150])
