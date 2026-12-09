@@ -293,6 +293,7 @@ def respace_waiting(dry: bool = False, times: str | None = None, tz: int | None 
 
     from sqlalchemy import update
 
+    from . import quota
     from .autopilot import SLOT_LOCK, _slot_from_times, fit_capacity
     from .db import Clip, Project
 
@@ -330,7 +331,7 @@ def respace_waiting(dry: bool = False, times: str | None = None, tz: int | None 
             # that, only earlier). A day may hold up to n videos: the ones on YouTube that day (and the clips that keep
             # their own times) count, and no clip goes at the exact time of one of them. Days are filled from two days
             # ahead (time for the clip to be made and uploaded) — also a day freed when a video was kept private
-            day = lambda t: (t - timedelta(minutes=tz)).date()  # noqa: E731  (the IST day of a naive-UTC time)
+            day = lambda t: quota.pt_day_of(t)  # noqa: E731  (the YouTube quota day of a naive-UTC time: the same day the upload budget is counted in, fit_capacity)
             held = [t for (t,) in s.query(Clip.publish_at).filter(
                 Clip.destination_id == dest, Clip.youtube_id.isnot(None), Clip.kept_private.isnot(True),
                 Clip.removed_at.is_(None), Clip.publish_at.isnot(None), Clip.publish_at > now,
