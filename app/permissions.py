@@ -716,6 +716,25 @@ def listing() -> list[dict]:
                                       .get(c["status"], 6), c["name"]))
 
 
+def skip_no_email_once() -> dict:
+    """Once (owner's copy): creators waiting in the inbox as "new" that have no e-mail address although it was looked up
+    (email_checked) are marked skipped: nothing can be mailed to them and they only hide the creators who can be.
+    Nobody is deleted; a skipped creator can be set to new again by hand."""
+    if get_setting("perm_noemail_cleaned"):
+        return {"done": False}
+    n = 0
+    with _lock():
+        d = _load()
+        for c in d.values():
+            if c.get("status") == "new" and not c.get("email") and not c.get("mailed") and c.get("email_checked"):
+                c["status"], c["skipped_at"], c["skip_note"] = "skipped", _now_iso(), "no public e-mail address"
+                n += 1
+        if n:
+            _save(d)
+    set_setting("perm_noemail_cleaned", _now_iso())
+    return {"done": True, "skipped": n}
+
+
 def set_status(cid: str, status: str) -> dict:
     with _lock():
         d = _load()

@@ -62,3 +62,14 @@ from app import tenant
 ok(autopilot.plain_look() is True, "plain look is on by default in the owner's copy")
 set_setting("plain_look", "0")
 ok(autopilot.plain_look() is False, "plain_look = 0 brings the old look back")
+
+# ---- old e-mail-less creators in the inbox are skipped once
+from app import permissions as perm
+perm._save({"a": {"channel_id": "a", "name": "A", "status": "new", "email_checked": True},
+            "b": {"channel_id": "b", "name": "B", "status": "new", "email": "b@x.com", "email_checked": True},
+            "c": {"channel_id": "c", "name": "C", "status": "new"}})
+r = perm.skip_no_email_once()
+d2 = perm._load()
+ok(r == {"done": True, "skipped": 1} and d2["a"]["status"] == "skipped" and d2["b"]["status"] == "new" and d2["c"]["status"] == "new",
+   "only a checked creator without an e-mail is skipped: " + str(r))
+ok(perm.skip_no_email_once() == {"done": False}, "done once")

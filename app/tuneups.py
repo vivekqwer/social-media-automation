@@ -270,6 +270,8 @@ def migrate_owner() -> dict:
             out["five"] = migrate_five()  # 5 a day from today (once); when the budget cannot hold it, the 2 a day below
             out["posts"] = migrate_posts()
             out["us"] = migrate_us_times()
+            from .permissions import skip_no_email_once
+            out["inbox"] = skip_no_email_once()
     except Exception:  # noqa: BLE001
         log.exception("tune-ups at start-up")
     return out
