@@ -280,12 +280,19 @@ def inventory(s, wid: int, names) -> dict:
 # ---------------------------------------------------------------- clean-up
 def crosspost_pending(c: Clip, p: Project | None, meta_on: bool, now) -> bool:
     """Instagram/Facebook fetch the file from the server: keep it until that post is done (or never will be)."""
-    from .meta import CROSSPOST_MODES, _ig_pending, public_since
+    from .meta import CROSSPOST_MODES, _ig_pending, _started, public_since
+    from .threads import _pending as threads_pending
 
+    from .threads import WAIT as THREADS_WAIT
+    from .meta import _when
+
+    res = c.meta_result or {}
+    if threads_pending(res) and now - _when(res.get("threads_at")) < THREADS_WAIT:  # Threads is fetching the file (2 h max)
+        return True
     if not meta_on or c.meta_done:
         return False
-    if c.meta_result:  # tried: kept only while Instagram has not fetched the file yet (its container is not ready)
-        return _ig_pending(c.meta_result) and public_since(c) >= now - CROSSPOST_WAIT
+    if _started(c.meta_result):  # tried: kept only while Instagram has not fetched the file yet (its container is not ready)
+        return _ig_pending(res) and (public_since(c) >= now - CROSSPOST_WAIT or bool(res.get("backfill")))  # IG_WAIT ends it
     if c.aspect != "9:16" or not p or p.mode not in CROSSPOST_MODES:
         return False
     return public_since(c) >= now - CROSSPOST_WAIT  # a scheduled video counts from when it goes public

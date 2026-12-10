@@ -448,6 +448,11 @@ ROUTES = [
     ("GET", "/api/meta", SIGNED, None),
     ("POST", "/api/meta/setup", "meta.use", "Connected Instagram + Facebook"),
     ("POST", "/api/meta/toggle", "meta.use", None),
+    ("POST", "/api/meta/backfill", "meta.use", "Changed: post older YouTube Shorts to Instagram"),
+    ("GET", "/api/threads", SIGNED, None),
+    ("POST", "/api/threads/setup", "meta.use", "Connected Threads"),
+    ("POST", "/api/threads/toggle", "meta.use", None),
+    ("DELETE", "/api/threads", "meta.use", "Disconnected Threads"),
     ("POST", "/api/meta/page", "meta.use", "Chose the Facebook Page for Instagram + Facebook"),
     ("POST", "/api/meta/targets", "meta.use", "Changed where Shorts are cross-posted"),
     ("POST", "/api/meta/app", "meta.use", "Saved the Meta app for Instagram + Facebook"),  # never the secret in the log

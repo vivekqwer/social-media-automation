@@ -692,6 +692,9 @@ def start():
     from .meta import post_due as meta_due
     add(when_on("meta.use", meta_due), "interval", minutes=10, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=5))  # Instagram Reels + Facebook when a Short is public
+    from .threads import post_due as threads_due
+    add(when_on("meta.use", threads_due), "interval", minutes=10, max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=8))  # the same Shorts on Threads (8 a day max)
     from .pcfolder import due as pc_due
     add(when_on("clips.pc_folder", pc_due), "interval", minutes=2, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=4))  # PC-folder videos: ask for files, move missed times

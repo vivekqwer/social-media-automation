@@ -19,6 +19,35 @@ SEND_FROM, SEND_UNTIL = 8, 12  # IST hours: the digest goes out in this window, 
 LOW_DAYS = 5  # a waiting line shorter than this (in days at the daily rate) is worth a warning
 
 
+def _social(s, y0, today0) -> dict:
+    """Yesterday on Instagram and Threads (from Clip.meta_result; no call to Meta)."""
+    from datetime import datetime
+
+    def when(v):
+        try:
+            return datetime.fromisoformat(str(v).rstrip("Z"))
+        except (TypeError, ValueError):
+            return None
+
+    ig = th = errs = 0
+    for (r,) in s.query(Clip.meta_result).filter(Clip.meta_result.isnot(None)).all():
+        r = r or {}
+        if (t := when(r.get("ig_at") or r.get("tried_at"))) and y0 <= t < today0:
+            ig += 1 if r.get("instagram") else 0
+            errs += 1 if r.get("instagram_error") else 0
+        if (t := when(r.get("threads_at"))) and y0 <= t < today0:
+            th += 1 if r.get("threads") else 0
+            errs += 1 if r.get("threads_error") else 0
+    logins = []
+    if get_setting("meta_error"):
+        logins.append("the Instagram login stopped working: connect again in My channels")
+    if get_setting("threads_error"):
+        logins.append("the Threads login stopped working: connect again in My channels")
+    on = bool(get_setting("meta_token")) or bool(get_setting("threads_token"))
+    line = f"Instagram: {ig} Reel(s) · Threads: {th} post(s) yesterday." if on else ""
+    return {"line": line, "errors": errs, "logins": logins}
+
+
 def compose(now=None) -> dict:
     """The facts of the morning, from the database: {text, problems}."""
     now = now or utcnow()
@@ -43,6 +72,7 @@ def compose(now=None) -> dict:
         n_wait = len(waiting)
         best_line = f"Best: {html.escape(str(best.title or '')[:60])} ({best.views or 0} views)" if best and (best.views or 0) else ""
         n_y = len(yesterday)
+        social = _social(s, y0, today0)
     rate = 5.0
     try:
         import json
@@ -58,7 +88,8 @@ def compose(now=None) -> dict:
              f"Next 24 h: {next24} already scheduled on YouTube.",
              f"Waiting line: {n_wait} clip(s), about {days_left} day(s)"
              + (f", until {(last_wait + IST).strftime('%d %b')}." if last_wait else "."),
-             f"Channel: {len(channel)} public videos, {ch_views} views in all."]
+             f"Channel: {len(channel)} public videos, {ch_views} views in all.",
+             social["line"]]
     problems = []
     if not n_y:
         problems.append("nothing went live yesterday: check Channels / Helper PC")
@@ -70,6 +101,10 @@ def compose(now=None) -> dict:
         problems.append(f"{held} clip(s) held after a strike")
     if paused:
         problems.append("uploads paused for " + ", ".join(html.escape(p) for p in paused))
+    if social["errors"]:
+        problems.append(f"{social['errors']} Instagram / Threads post(s) failed yesterday (My channels shows why)")
+    for msg in social["logins"]:
+        problems.append(msg)
     lines.append("Needs a person: " + "; ".join(problems) + "." if problems else "Nothing needs you.")
     return {"text": chr(10).join(x for x in lines if x), "problems": problems}
 
