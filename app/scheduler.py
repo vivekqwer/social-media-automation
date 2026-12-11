@@ -601,6 +601,7 @@ def start():
     #   thumb_redesign       "Thumbnail designer" (old-style thumbnails of waiting / not-yet-public clips re-made, 15 a day)
     #   learn_daily          "Auto-tune" (and the account's own auto-tune switch; sources only with "Change sources")
     #   retitle_due          "Hook titles for videos already on YouTube" (and "Hook titles"; 20 a day, uploads first)
+    #   backfill_due         no switch: setting links_backfill (owner's copy on): Follow block in old videos' descriptions, 20 a day
     #   pull_forward_due     no switch: only copies whose posts-per-day the Super Admin set (videos on YouTube to earlier slots)
     #   guard_due            "One topic per channel" (parks off-topic waiting clips; never more than 40% of a channel's line)
     #   long_due             "Long videos" (and the account's own on/off in My channels; the upload also waits while it is off)
@@ -714,6 +715,9 @@ def start():
     from .hooks import retitle_due
     add(when_on("titles.retitle", retitle_due), "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=14))  # hook titles on scheduled videos, 20 a day max
+    from .socials import backfill_due  # links to the other accounts in old videos' descriptions (20 a day, uploads first)
+    add(backfill_due, "interval", hours=1, max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=22))
     from .tuneups import pull_forward_due  # posts a day from today: scheduled videos to earlier free slots (uploads first)
     add(pull_forward_due, "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=19))

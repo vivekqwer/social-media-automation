@@ -457,6 +457,7 @@ ROUTES = [
     ("POST", "/api/music", "clips.edit", "Changed background music"),
     ("GET", "/api/socials", SIGNED, None),
     ("POST", "/api/socials", "clips.edit", "Changed social links"),
+    ("POST", "/api/socials/backfill", "clips.edit", "Links on old videos switched"),
     ("POST", "/api/meta/page", "meta.use", "Chose the Facebook Page for Instagram + Facebook"),
     ("POST", "/api/meta/targets", "meta.use", "Changed where Shorts are cross-posted"),
     ("POST", "/api/meta/app", "meta.use", "Saved the Meta app for Instagram + Facebook"),  # never the secret in the log

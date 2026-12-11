@@ -3403,6 +3403,19 @@ def socials_set(body: SocialsIn):
     return socials.status()
 
 
+class LinksBackfillIn(BaseModel):
+    on: bool
+
+
+@app.post("/api/socials/backfill")
+def socials_backfill(body: LinksBackfillIn):
+    """Old videos on YouTube get the links too (20 a day, most watched first, uploads first)."""
+    from . import socials
+
+    set_setting(socials.BACKFILL_KEY, "1" if body.on else "0")
+    return socials.status()
+
+
 @app.post("/api/meta/backfill")
 def meta_backfill(body: MetaBackfillIn):
     """Also post the Shorts that were on YouTube before Instagram was connected (a few a day, most watched first)."""
