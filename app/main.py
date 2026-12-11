@@ -3378,6 +3378,31 @@ def music_set(body: MusicIn):
     return music.set_on(body.on)
 
 
+class SocialsIn(BaseModel):
+    youtube: str = ""
+    instagram: str = ""
+    facebook: str = ""
+    threads: str = ""
+
+
+@app.get("/api/socials")
+def socials_get():
+    from . import socials
+
+    return socials.status()
+
+
+@app.post("/api/socials")
+def socials_set(body: SocialsIn):
+    from . import socials
+
+    try:
+        socials.save(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return socials.status()
+
+
 @app.post("/api/meta/backfill")
 def meta_backfill(body: MetaBackfillIn):
     """Also post the Shorts that were on YouTube before Instagram was connected (a few a day, most watched first)."""

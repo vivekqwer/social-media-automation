@@ -345,6 +345,12 @@ def _process_queue():
                     desc = c.description = with_credit(c.description, getattr(c, "music", None))
                 except Exception:  # noqa: BLE001
                     log.exception("music credit for clip %s", c.id)
+                try:  # links to the channel's Instagram / Facebook / Threads (app/socials.py)
+                    from .socials import with_links
+
+                    desc = c.description = with_links(desc, "youtube")
+                except Exception:  # noqa: BLE001
+                    log.exception("social links for clip %s", c.id)
                 c.youtube_id = youtube.upload(c.destination_id, c.output_path, c.title, desc, c.tags or [], publish_at)
                 c.status, c.error, c.attempted_at = "uploaded", None, utcnow()
                 try:

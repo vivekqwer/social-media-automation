@@ -233,8 +233,11 @@ def _ig_caption(c: Clip, p: Project | None, handle: str = "") -> str:
         credit = f"Credit: {p.channel}" if p is not None and p.channel and c.credit_on is not False and p.mode != "own" else ""
         from .music import CREDIT_RE, short_credit
 
-        credit = "\n".join(x for x in (credit, short_credit(getattr(c, "music", None))) if x)  # the background track
-        desc = CREDIT_RE.sub("", (c.description or "").split("--- Original description ---")[0])
+        from . import socials
+
+        credit = "\n".join(x for x in (credit, short_credit(getattr(c, "music", None)),  # the background track
+                                       socials.caption_line("instagram")) if x)  # the other accounts
+        desc = socials.strip(CREDIT_RE.sub("", (c.description or "").split("--- Original description ---")[0]))
         return insta_caption.build(c.title or "", desc, credit=credit, niche=niche, handle=handle,
                                    kw=list(c.tags or []), source_title=(p.title if p is not None else "") or "")[:2200]
     except Exception:  # noqa: BLE001
@@ -346,6 +349,13 @@ def _fb_caption(ig_caption: str, fallback: str) -> str:
     """Facebook: the same hook / save line / credit as Instagram, with the 5 strongest hashtags (more looks spammy there)."""
     try:
         lines = ig_caption.rstrip().split("\n")
+        try:  # the other accounts as seen from Facebook (Instagram instead of Facebook itself)
+            from . import socials
+
+            fb = socials.caption_line("facebook")
+            lines = [(fb if l.startswith("Follow: ") else l) for l in lines if fb or not l.startswith("Follow: ")]
+        except Exception:  # noqa: BLE001
+            pass
         if lines and lines[-1].lstrip().startswith("#"):
             tags = lines[-1].split()[:5]
             lines[-1] = " ".join(tags)
