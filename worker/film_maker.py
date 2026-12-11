@@ -372,7 +372,7 @@ def prepare(script: dict, photos: list, has_map: bool, timing: dict, proj: pathl
     prep.mkdir(parents=True, exist_ok=True)
     prep_assets.textures(prep)
     prep_assets.prep_photos(proj, "natural")
-    meta = json.loads((prep / "photos" / "meta.json").read_text())
+    meta = json.loads((prep / "photos" / "meta.json").read_text(encoding="utf-8"))
     plan = fp.scene_plan(script, timing, meta, fmt, seed=seed, has_map=has_map and "MAP" in meta)
     (proj / "scene_plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
     shutil.copyfile(TEMPLATE, proj / "scene.py")
@@ -408,7 +408,7 @@ def _render_cmd(proj: pathlib.Path, ffmpeg: str, *extra) -> list:
 
 
 def _run(cmd, timeout, env=None):
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, **HIDE)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, **HIDE)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout or "failed")[-500:])
     return r
@@ -486,7 +486,7 @@ def india_map(proj: pathlib.Path, log) -> dict | None:
 
 def render_with_progress(cmd: list, proj: pathlib.Path, frames: int, prog, timeout: float):
     """The render, telling the card "rendering n%" every ~30 s (from the workers' frame counts)."""
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **HIDE)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **HIDE)
     out_lines = []
 
     def pump():
@@ -506,7 +506,7 @@ def render_with_progress(cmd: list, proj: pathlib.Path, frames: int, prog, timeo
             done = 0
             for f in (proj / "out" / "chunks").glob("*.prog"):
                 try:
-                    done += int(f.read_text() or 0)
+                    done += int(f.read_text(encoding="utf-8") or 0)
                 except (OSError, ValueError):
                     pass
             prog(f"rendering on the PC {min(99, done * 100 // max(1, frames))}%", min(99, done * 100 // max(1, frames)))

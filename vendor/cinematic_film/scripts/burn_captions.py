@@ -25,13 +25,13 @@ sys.path.insert(0, str(HERE))
 
 def probe(video):
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate,nb_frames",
-                          "-of", "json", str(video)], capture_output=True, text=True).stdout
+                          "-of", "json", str(video)], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
     s = json.loads(out)["streams"][0]
     num, den = map(int, s["r_frame_rate"].split("/"))
     nb = int(s.get("nb_frames") or 0)
     if not nb:
         dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
-                                   capture_output=True, text=True).stdout)
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace").stdout)
         nb = int(round(dur * num / den))
     return s["width"], s["height"], num / den, nb
 
@@ -74,7 +74,7 @@ def srt(timing, out):
     lines = []
     for i, c in enumerate(rows, 1):
         lines += [str(i), f"{ts(c['t0'])} --> {ts(min(c['t1'], total))}", " ".join(w for w, _ in c["words"]), ""]
-    pathlib.Path(out).write_text("\n".join(lines))
+    pathlib.Path(out).write_text("\n".join(lines), encoding="utf-8")
     print(f"srt: {out} ({len(rows)} cues)")
 
 
@@ -91,7 +91,7 @@ def main():
     a = ap.parse_args()
     proj = pathlib.Path(a.project).resolve()
     rel = lambda p: p if pathlib.Path(p).is_absolute() else proj / p
-    timing = json.loads((proj / "audio" / "timing.json").read_text())
+    timing = json.loads((proj / "audio" / "timing.json").read_text(encoding="utf-8"))
     out = rel(a.out); out.parent.mkdir(parents=True, exist_ok=True)
     if a.srt_only:
         srt(timing, out); return
@@ -110,7 +110,7 @@ def main():
     with mp.get_context("spawn").Pool(k) as pool:
         for f0, f1, dt in pool.imap_unordered(worker, jobs):
             print(f"  frames {f0}-{f1}: {dt:.0f}s", flush=True)
-    lst = work / "list.txt"; lst.write_text("".join(f"file '{j[7].resolve()}'\n" for j in jobs))
+    lst = work / "list.txt"; lst.write_text("".join(f"file '{j[7].resolve()}'\n" for j in jobs), encoding="utf-8")
     cmd = ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst)]
     if a.audio:
         cmd += ["-i", str(rel(a.audio)), "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "192k", "-shortest"]

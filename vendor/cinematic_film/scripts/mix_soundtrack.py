@@ -23,7 +23,7 @@ import sys
 
 
 def run(cmd):
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         sys.exit(f"FAILED: {' '.join(map(str, cmd))}\n{r.stderr[-2500:]}")
     return r
@@ -53,7 +53,7 @@ def main():
     ap.add_argument("--stems", action="store_true")
     a = ap.parse_args()
     proj = pathlib.Path(a.project)
-    dur = json.loads((proj / "audio" / "timing.json").read_text())["total_duration"]
+    dur = json.loads((proj / "audio" / "timing.json").read_text(encoding="utf-8"))["total_duration"]
     voice, sfx = resolve(proj, a.voice), resolve(proj, a.sfx)
     inputs = ["-i", str(voice)]
     graph = "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[v][vk];"

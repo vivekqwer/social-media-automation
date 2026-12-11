@@ -67,7 +67,7 @@ def grade(im, kind, look):
 
 
 def prep_photos(proj, look):
-    spec = json.loads((proj / "photos.json").read_text())
+    spec = json.loads((proj / "photos.json").read_text(encoding="utf-8"))
     look = look or spec.get("grade", "bw")
     out = proj / "assets" / "prep" / "photos"; out.mkdir(parents=True, exist_ok=True)
     meta, missing = {}, []
@@ -87,7 +87,7 @@ def prep_photos(proj, look):
         g = grade(im, p.get("kind", "photo"), look)
         g.save(out / f"{p['id']}.jpg", quality=93)
         meta[p["id"]] = {"w": g.width, "h": g.height, "kind": p.get("kind", "photo")}
-    (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    (out / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     print(f"photos: {len(meta)} graded ({look})" + (f"; missing {', '.join(missing)}" if missing else ""))
     return not missing
 

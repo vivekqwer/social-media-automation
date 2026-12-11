@@ -299,7 +299,7 @@ def main():
     cp = proj / "sfx_cues.json"
     if not cp.exists():
         sys.exit(f"{cp} not found: run render.py --project {proj} --cues first")
-    cues = json.loads(cp.read_text())
+    cues = json.loads(cp.read_text(encoding="utf-8"))
     total = cues["duration"]
     unknown = sorted({c["type"] for c in cues["cues"]} - SOUNDS.keys())
     if unknown:
