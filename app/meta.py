@@ -231,7 +231,10 @@ def _ig_caption(c: Clip, p: Project | None, handle: str = "") -> str:
         except Exception:  # noqa: BLE001
             pass
         credit = f"Credit: {p.channel}" if p is not None and p.channel and c.credit_on is not False and p.mode != "own" else ""
-        desc = (c.description or "").split("--- Original description ---")[0]
+        from .music import CREDIT_RE, short_credit
+
+        credit = "\n".join(x for x in (credit, short_credit(getattr(c, "music", None))) if x)  # the background track
+        desc = CREDIT_RE.sub("", (c.description or "").split("--- Original description ---")[0])
         return insta_caption.build(c.title or "", desc, credit=credit, niche=niche, handle=handle,
                                    kw=list(c.tags or []), source_title=(p.title if p is not None else "") or "")[:2200]
     except Exception:  # noqa: BLE001

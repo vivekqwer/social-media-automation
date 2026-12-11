@@ -2112,7 +2112,7 @@ def reupload_clip(cid: int, body: ReuploadIn):
             "project_id", "start", "end", "aspect", "overlays", "effects", "voice_text", "voice_offset", "orig_volume",
             "title", "description", "tags", "destination_id", "captions", "caption_style", "thumb_text", "thumb_face",
             "credit_on", "fit", "voice_fit", "reframe", "short_cover", "frame_title", "cta_on", "sub_anim_on", "hook_on", "comment_on",
-            "comment_text")}, status="draft")
+            "comment_text", "music")}, status="draft")  # music: a reused video keeps its track's credit
         s.add(new)
         s.commit()
         c.reuploaded_as = new.id
@@ -3358,6 +3358,24 @@ def threads_disconnect():
 
     threads.disconnect()
     return threads.status()
+
+
+class MusicIn(BaseModel):
+    on: bool
+
+
+@app.get("/api/music")
+def music_status():
+    from . import music
+
+    return music.status()
+
+
+@app.post("/api/music")
+def music_set(body: MusicIn):
+    from . import music
+
+    return music.set_on(body.on)
 
 
 @app.post("/api/meta/backfill")

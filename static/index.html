@@ -429,6 +429,8 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
               <div class="cb" id="mt-box"></div></div>
             <div class="card"><div class="ch"><div><h3>Threads</h3><p>The same Shorts also go to your Threads profile by themselves (8 a day at most), when they are public on YouTube.</p></div><span class="badge" id="th-badge">…</span></div>
               <div class="cb" id="th-box"></div></div>
+            <div class="card"><div class="ch"><div><h3>Background music</h3><p>Shorts in which nobody speaks get one of 4 free tracks instead of their own sound; the music credit goes into the YouTube, Instagram, Facebook and Threads text by itself. Clips with talking keep their own sound.</p></div><span class="badge" id="mu-badge">…</span></div>
+              <div class="cb" id="mu-box"></div></div>
             <div class="card"><div class="ch"><div><h3>Gmail (permission mails)</h3><p>Mails to creators go from your Gmail only when you press Send (max 5 a day); their replies come to Telegram and the Ideas page.</p></div><span class="badge" id="gm-badge">…</span></div>
               <div class="cb" id="gm-box"></div></div>
             <div class="card"><div class="ch"><div><h3>Affiliate links</h3><p>When a video's title or tags contain your keywords, the matching line is added to its description (with a short disclosure).</p></div></div>
@@ -1352,7 +1354,7 @@ async function loadDests(){
   $$('[data-pz]').forEach(b=>b.onclick=()=>once(async()=>{const on=b.dataset.on==='1';if(on&&!confirm('Resume uploads to this channel?'))return;await api(`/api/destinations/${b.dataset.pz}/${on?'resume':'pause'}`,'POST');toast(on?'Uploads resumed':'Uploads paused');loadDests()}));
   $$('[data-tlang]').forEach(sel=>sel.onchange=()=>once(async()=>{await api(`/api/destinations/${sel.dataset.tlang}/language`,'POST',{language:sel.value});
     toast({en:'English',hinglish:'Hinglish',hi:'Hindi'}[sel.value]+' titles from now on. Clips waiting for this channel are written again (not the ones you edited yourself).');loadDests()}));
-  loadFace();loadFaceSize();loadPhone();loadWhatsApp();loadBackup();loadTelegram();loadAffiliate();loadPexels();loadGmail();loadMeta();loadThreads();loadMe();
+  loadFace();loadFaceSize();loadPhone();loadWhatsApp();loadBackup();loadTelegram();loadAffiliate();loadPexels();loadGmail();loadMeta();loadThreads();loadMusic();loadMe();
 }
 function afRow(r){const d=document.createElement('div');d.className='row af';d.style.marginBottom='8px';
   d.innerHTML=`<input class="af-k" style="width:34%" placeholder="keywords, e.g. tawa, pan, cooker" value="${esc(r.keywords||'')}"><input class="af-t grow" placeholder="🍳 My kitchen gear: https://amzn.to/..." value="${esc(r.text||'')}"><button class="btn bad sm icon af-del">${ico('trash')}</button>`;
@@ -1361,6 +1363,12 @@ async function loadAffiliate(){const r=await api('/api/settings/affiliate');$('#
 $('#af-add').onclick=()=>afRow({});
 $('#af-save').onclick=()=>once(async()=>{const rules=$$('#af-list .af').map(d=>({keywords:$('.af-k',d).value,text:$('.af-t',d).value})).filter(r=>r.keywords.trim()&&r.text.trim());
   await api('/api/settings/affiliate','POST',{rules});toast('Saved — used for new videos');loadAffiliate()},$('#af-save'));
+async function loadMusic(){if(!$('#mu-box'))return;let m;try{m=await api('/api/music')}catch(e){return}const b=$('#mu-badge');b.className='badge '+(m.on?'uploaded':'outline');b.textContent=m.on?'On':'Off';
+  $('#mu-box').innerHTML=`<ol class="mut sm" style="margin:0 0 8px;padding-left:18px;line-height:1.8">${m.tracks.map(t=>`<li>${esc(t.credit)}${t.ready?'':' <span class="badge outline">file missing</span>'}</li>`).join('')}</ol>
+    <div class="mut sm" style="margin-bottom:8px">Waiting clips are made again by themselves so they get it too (only clips not on YouTube yet).</div>
+    <button class="btn outline sm" id="mu-tog">${m.on?'Turn off':'Turn on'}</button>`;
+  $('#mu-tog').onclick=()=>once(async()=>{await api('/api/music','POST',{on:!m.on});loadMusic()},$('#mu-tog'));
+}
 async function loadThreads(){if(!$('#th-box'))return;let t;try{t=await api('/api/threads')}catch(e){return}const b=$('#th-badge');b.className='badge '+(t.connected&&t.on?'uploaded':t.connected?'queued':'outline');b.textContent=t.connected?(t.on?'On':'Off'):'Not connected';
   const how=`<details class="sm" style="margin:10px 0" ${t.connected?'':'open'}><summary style="cursor:pointer;font-weight:500">How to connect</summary><ol class="mut" style="margin:8px 0 0;padding-left:18px;line-height:1.8">
     <li>Open <b>developers.facebook.com</b> → your app (the same one as Instagram is fine) → <b>Add use case → Access the Threads API</b>.</li>

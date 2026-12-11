@@ -338,7 +338,14 @@ def _process_queue():
                     # the time has already passed (the line was held up): never put several of them public at the same
                     # moment — each takes the next free quarter of an hour, an hour after the one before
                     publish_at = c.publish_at = _late_slot(s, c, now, late_next)
-                c.youtube_id = youtube.upload(c.destination_id, c.output_path, c.title, c.description, c.tags or [], publish_at)
+                desc = c.description
+                try:  # the music credit exactly for what the video has (app/music.py); none = any old one taken out
+                    from .music import with_credit
+
+                    desc = c.description = with_credit(c.description, getattr(c, "music", None))
+                except Exception:  # noqa: BLE001
+                    log.exception("music credit for clip %s", c.id)
+                c.youtube_id = youtube.upload(c.destination_id, c.output_path, c.title, desc, c.tags or [], publish_at)
                 c.status, c.error, c.attempted_at = "uploaded", None, utcnow()
                 try:
                     from .comments import after_upload

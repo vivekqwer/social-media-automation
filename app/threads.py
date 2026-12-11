@@ -136,8 +136,11 @@ def caption(c: Clip) -> str:
     tag = next((t for k, t in TOPICS if k in low), "")
     if tag and tag in low.replace(" ", ""):
         tag = ""
-    if tag:
-        return (title[:TEXT_MAX - len(tag) - 1].rstrip() + "\n" + tag)[:TEXT_MAX]
+    from .music import short_credit
+
+    tail = "\n".join(x for x in (tag, short_credit(getattr(c, "music", None))) if x)  # hashtag, background track credit
+    if tail:
+        return (title[:TEXT_MAX - len(tail) - 1].rstrip() + "\n" + tail)[:TEXT_MAX]
     return title[:TEXT_MAX]
 
 

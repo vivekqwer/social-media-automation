@@ -11,6 +11,8 @@ RUN mkdir -p models && curl -fsSL -o models/u2net_human_seg.onnx https://github.
 COPY app app
 COPY static static
 COPY fonts fonts
+# background music for Shorts without talking (app/music.py; Kevin MacLeod, CC BY 4.0, see music/CREDITS.txt)
+COPY music music
 # the helper program customers download from their dashboard is built from these files
 COPY worker worker
 # make the bundled fonts (Noto Devanagari, Anton) available to libass font fallback too
