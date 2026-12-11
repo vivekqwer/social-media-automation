@@ -289,6 +289,10 @@ def crosspost_pending(c: Clip, p: Project | None, meta_on: bool, now) -> bool:
     res = c.meta_result or {}
     if threads_pending(res) and now - _when(res.get("threads_at")) < THREADS_WAIT:  # Threads is fetching the file (2 h max)
         return True
+    from .threads import wants_file as threads_wants
+
+    if threads_wants(c, p, now):  # Threads still has to post it: keep the copy even after Instagram/Facebook are done
+        return True
     if not meta_on or c.meta_done:
         return False
     if _started(c.meta_result):  # tried: kept only while Instagram has not fetched the file yet (its container is not ready)

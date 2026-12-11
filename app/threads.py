@@ -69,6 +69,21 @@ def status() -> dict:
             "token_age_days": None if age is None else round(age, 1)}
 
 
+def wants_file(c: Clip, p: Project | None, now) -> bool:
+    """Threads is connected and will still post this Short: the server keeps its copy (the PC may be off later).
+    Cheap (settings only), called for every clip by the archive."""
+    res = c.meta_result or {}
+    if any(k in res for k in ("threads_container", "threads", "threads_error")):
+        return False
+    if not get_setting("threads_token") or get_setting("threads_on") == "0" or get_setting("threads_error"):
+        return False
+    if c.aspect != "9:16" or not p or p.mode not in meta.CROSSPOST_MODES:
+        return False
+    from .archive import CROSSPOST_WAIT
+
+    return meta.public_since(c) >= now - CROSSPOST_WAIT  # a scheduled Short counts from when it goes public
+
+
 def _err(r) -> str:
     e = r.get("error") if isinstance(r, dict) else None
     if e:
