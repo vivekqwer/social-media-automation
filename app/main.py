@@ -55,6 +55,7 @@ PUBLIC_PATHS = {
     "/helper/install.ps1",  # the Windows helper's one-time setup (a public file; the key is given to it on the command line)
     "/favicon.ico", "/logo-64.png", "/logo-192.png", "/logo-512.png", "/apple-touch-icon.png",
     "/videos", "/sitemap.xml", "/robots.txt",  # public video pages (app/showcase.py); /videos/<id> is let through below
+    "/googlec536e278b209334d.html",  # Google Search Console's ownership file for this site (keep it)
     "/media/explainer.mp4", "/media/explainer-poster.jpg", *(f"/media/shot-{i}.jpg" for i in range(1, 8)),  # the home page video + screens (and the logo files above)
 }
 SHOWCASE_RE = re.compile(r"^/videos/[A-Za-z0-9_-]{6,20}$")  # one public video page (app/showcase.py)
