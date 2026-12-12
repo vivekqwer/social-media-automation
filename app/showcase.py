@@ -79,7 +79,7 @@ def _credit(desc: str) -> str:
 
 
 def _page(title: str, desc: str, canon: str, body: str, extra_head: str = "") -> str:
-    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="p:domain_verify" content="dd6d58c1bb12e903b464a25975ecfb11"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{_e(title)}</title><meta name="description" content="{_e(desc[:300])}"><link rel="canonical" href="{_e(canon)}">'
             f'<link rel="icon" href="/favicon.ico" sizes="any"><meta property="og:title" content="{_e(title)}">'
             f'<meta property="og:description" content="{_e(desc[:300])}">{extra_head}<style>{CSS}</style></head><body><div class="wrap">'
