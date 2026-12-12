@@ -237,6 +237,11 @@ ROUTES = [
     ("POST", "/api/admin/users/{aid}/trial", SUPER, None),  # extend / end a free trial
     ("GET", "/api/admin/signup", SUPER, None),  # new accounts: approve by hand or start at once; the free trial
     ("POST", "/api/admin/signup", SUPER, None),
+    ("GET", "/api/admin/promo", SUPER, None),  # Promo Reels: the owner's own Instagram promo posts (app/promo.py)
+    ("POST", "/api/admin/promo", SUPER, "Added a promo Reel"),
+    ("DELETE", "/api/admin/promo/{pid}", SUPER, "Deleted a promo Reel"),
+    ("POST", "/api/admin/promo/{pid}/retry", SUPER, "Tried a promo Reel again"),
+    ("GET", "/promo-media/{pid}/{exp}/{sig}.mp4", ANYONE, None),  # signed, short-lived link for Instagram
     ("POST", "/api/admin/workers/{wid}/central", SUPER, None),  # a helper of the owner's copy serves every account
     # --- pages: what each one reads
     ("GET", "/api/overview", SIGNED, None),  # counts and channel list every page needs

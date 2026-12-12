@@ -165,7 +165,7 @@ async def auth_gate(request: Request, call_next):
             return PlainTextResponse("Cross-origin request blocked", status_code=403)
     if ".." in path:
         return PlainTextResponse("Not found", status_code=404)
-    if path.startswith("/media/"):  # signed, short-lived video links for Instagram/Facebook (checked in the route)
+    if path.startswith(("/media/", "/promo-media/")):  # signed, short-lived video links for Instagram/Facebook (checked in the route)
         return _secure(await call_next(request))
     try:
         size = int(request.headers.get("content-length") or 0)
@@ -995,6 +995,53 @@ def admin_signup_set(body: SignupIn):
     from . import trial
 
     return _acl_call(trial.save, body.approve, body.trial_on, body.trial_days, body.trial_plan)
+
+
+# ---------- Promo Reels: the Super Admin's own Instagram promo posts, posted by the server (app/promo.py) ----------
+def _promo(fn, *a):
+    try:
+        return fn(*a)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/admin/promo")
+def admin_promo():
+    from . import promo
+
+    return promo.status()
+
+
+@app.post("/api/admin/promo")
+async def admin_promo_add(file: UploadFile = File(...), caption: str = Form(""), when: str = Form(...), page_id: str = Form(...)):
+    from . import promo
+
+    data = await file.read(promo.MAX_BYTES + 1)
+    return _promo(promo.add, data, file.filename or "", caption, when, page_id)
+
+
+@app.delete("/api/admin/promo/{pid}")
+def admin_promo_del(pid: str):
+    from . import promo
+
+    return _promo(promo.remove, pid)
+
+
+@app.post("/api/admin/promo/{pid}/retry")
+def admin_promo_retry(pid: str):
+    from . import promo
+
+    return _promo(promo.retry, pid)
+
+
+@app.get("/promo-media/{pid}/{exp}/{sig}.mp4")
+def promo_media(pid: str, exp: int, sig: str):
+    from . import promo
+
+    f = promo.file_for_link(pid, exp, sig)
+    if not f:
+        raise HTTPException(404, "Not found")
+    return FileResponse(str(f), media_type="video/mp4")
 
 
 @app.post("/api/admin/users/{aid}/access")

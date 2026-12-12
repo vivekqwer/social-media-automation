@@ -433,6 +433,8 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
               <div class="cb" id="tg-box"></div></div>
             <div class="card"><div class="ch"><div><h3>Instagram + Facebook</h3><p>Every Short that goes up on YouTube is also posted as an Instagram Reel and on your Facebook Page (Creative Commons, own and original videos only).</p></div><span class="badge" id="mt-badge">…</span></div>
               <div class="cb" id="mt-box"></div></div>
+            <div class="card hide" id="pr-card"><div class="ch"><div><h3>Promo Reels</h3><p>Super Admin: Reels that promote Raji Studio on your own Instagram (for example rajis_tudio). Upload the video, pick the account and the time — the server posts it by itself, no browser needed.</p></div><span class="badge outline" id="pr-badge">…</span></div>
+              <div class="cb" id="pr-box"></div></div>
             <div class="card"><div class="ch"><div><h3>Threads</h3><p>The same Shorts also go to your Threads profile by themselves (8 a day at most), when they are public on YouTube.</p></div><span class="badge" id="th-badge">…</span></div>
               <div class="cb" id="th-box"></div></div>
             <div class="card"><div class="ch"><div><h3>Background music</h3><p>Shorts in which nobody speaks get one of 4 free tracks instead of their own sound; the music credit goes into the YouTube, Instagram, Facebook and Threads text by itself. Clips with talking keep their own sound.</p></div><span class="badge" id="mu-badge">…</span></div>
@@ -1378,7 +1380,7 @@ async function loadDests(){
   $$('[data-pz]').forEach(b=>b.onclick=()=>once(async()=>{const on=b.dataset.on==='1';if(on&&!confirm('Resume uploads to this channel?'))return;await api(`/api/destinations/${b.dataset.pz}/${on?'resume':'pause'}`,'POST');toast(on?'Uploads resumed':'Uploads paused');loadDests()}));
   $$('[data-tlang]').forEach(sel=>sel.onchange=()=>once(async()=>{await api(`/api/destinations/${sel.dataset.tlang}/language`,'POST',{language:sel.value});
     toast({en:'English',hinglish:'Hinglish',hi:'Hindi'}[sel.value]+' titles from now on. Clips waiting for this channel are written again (not the ones you edited yourself).');loadDests()}));
-  loadFace();loadFaceSize();loadPhone();loadWhatsApp();loadBackup();loadTelegram();loadAffiliate();loadPexels();loadGmail();loadMeta();loadThreads();loadMusic();loadSocials();loadMe();
+  loadFace();loadFaceSize();loadPhone();loadWhatsApp();loadBackup();loadTelegram();loadAffiliate();loadPexels();loadGmail();loadMeta();loadPromo();loadThreads();loadMusic();loadSocials();loadMe();
 }
 function afRow(r){const d=document.createElement('div');d.className='row af';d.style.marginBottom='8px';
   d.innerHTML=`<input class="af-k" style="width:34%" placeholder="keywords, e.g. tawa, pan, cooker" value="${esc(r.keywords||'')}"><input class="af-t grow" placeholder="🍳 My kitchen gear: https://amzn.to/..." value="${esc(r.text||'')}"><button class="btn bad sm icon af-del">${ico('trash')}</button>`;
@@ -1410,6 +1412,27 @@ async function loadThreads(){if(!$('#th-box'))return;let t;try{t=await api('/api
   $('#th-save').onclick=()=>once(async()=>{const r=await api('/api/threads/setup','POST',{token:$('#th-token').value});toast('Threads connected: @'+(r.username||''));loadThreads()},$('#th-save'));
   if($('#th-tog'))$('#th-tog').onclick=()=>once(async()=>{await api('/api/threads/toggle','POST');loadThreads()},$('#th-tog'));
   if($('#th-del'))$('#th-del').onclick=()=>once(async()=>{if(confirm('Disconnect Threads?')){await api('/api/threads','DELETE');loadThreads()}});
+}
+/* Promo Reels (app/promo.py): Super Admin only */
+async function loadPromo(){const card=$('#pr-card');if(!card)return;const sup=ME&&ME.role==='super'&&!ME.viewing;card.classList.toggle('hide',!sup);if(!sup)return;
+  let r;try{r=await api('/api/admin/promo')}catch(e){return}
+  const wait=r.items.filter(i=>i.state==='waiting'||i.state==='container').length,b=$('#pr-badge');b.className='badge '+(wait?'queued':'outline');b.textContent=wait?wait+' waiting':'None waiting';
+  const st={waiting:['queued','Waiting'],container:['queued','Instagram is processing'],posted:['uploaded','Posted'],failed:['failed','Failed']};
+  const ist=new Date(Date.now()+5.5*3600e3),late=ist.getUTCHours()*60+ist.getUTCMinutes()>=19*60;const t=new Date(ist.getTime()+(late?864e5:0)).toISOString().slice(0,11)+'19:30';/* the next 7:30 PM India time */
+  const form=r.accounts.length?`<div class="row" style="flex-wrap:wrap;gap:8px;align-items:flex-end">
+      <label class="f" style="margin:0">Instagram account<select id="pr-acc">${r.accounts.map(a=>`<option value="${esc(a.page_id)}" ${a.instagram==='rajis_tudio'?'selected':''}>@${esc(a.instagram)} (${esc(a.page||'')})</option>`).join('')}</select></label>
+      <label class="f" style="margin:0">When (India time)<input type="datetime-local" id="pr-when" value="${t}"></label>
+      <label class="f" style="margin:0">Video (MP4, up to ${r.max_mb} MB)<input type="file" id="pr-file" accept="video/mp4"></label></div>
+    <label class="f" style="margin-top:8px">Caption<textarea id="pr-cap" maxlength="2200" style="min-height:90px" placeholder="Words, hashtags and credits for the Reel"></textarea></label>
+    <div class="row" style="margin-top:8px"><button class="btn" id="pr-add">Add to the queue</button><span class="mut sm">Instagram's API cannot set the "AI info" label: a Reel with a photoreal AI person must be posted from the Instagram app.</span></div>`
+    :`<div class="alert">${ico('alert')}<span>No Instagram account to post to. Connect Instagram + Facebook above with a login that includes the promo account's Facebook Page (the promo Instagram must be a professional account linked to that Page).</span></div>`;
+  const list=r.items.length?r.items.map(i=>{const s=st[i.state]||['outline',i.state];return `<div class="item"><span class="badge ${s[0]}">${s[1]}</span><div class="tx grow"><span>@${esc(i.instagram||'')} · ${esc(i.at_ist)} IST · ${esc(i.name||'video')}</span><span class="mut sm" style="display:block">${esc((i.caption||'').slice(0,90))}${i.error?' — <b>'+esc(i.error)+'</b>':''}</span></div>${i.permalink?`<a class="btn ghost sm" href="${esc(i.permalink)}" target="_blank" rel="noopener">Open</a>`:''}${i.state==='failed'?`<button class="btn outline sm" data-prretry="${esc(i.id)}">Try again</button>`:''}${i.state!=='container'?`<button class="btn ghost sm" data-prdel="${esc(i.id)}">Delete</button>`:''}</div>`}).join(''):'<div class="mut sm">No promo Reels yet.</div>';
+  $('#pr-box').innerHTML=form+'<div style="margin-top:12px">'+list+'</div>';
+  const add=$('#pr-add');if(add)add.onclick=()=>once(async()=>{const f=$('#pr-file').files[0];if(!f)throw new Error('Choose the video file');
+    const fd=new FormData();fd.append('file',f);fd.append('caption',$('#pr-cap').value);fd.append('when',$('#pr-when').value);fd.append('page_id',$('#pr-acc').value);
+    await api('/api/admin/promo','POST',fd);toast('Added — it goes up by itself at its time');loadPromo()},add);
+  $$('[data-prdel]').forEach(x=>x.onclick=()=>once(async()=>{if(!confirm('Delete this promo Reel from the queue?'))return;await api('/api/admin/promo/'+x.dataset.prdel,'DELETE');loadPromo()},x));
+  $$('[data-prretry]').forEach(x=>x.onclick=()=>once(async()=>{await api('/api/admin/promo/'+x.dataset.prretry+'/retry','POST');toast('It will be tried again within 10 minutes');loadPromo()},x));
 }
 async function loadMeta(){const m=await api('/api/meta');const b=$('#mt-badge');b.className='badge '+(m.connected&&m.on?'uploaded':m.connected?'queued':'outline');b.textContent=m.connected?(m.on?'On':'Off'):'Not connected';
   const perms=(m.permissions||[]).join(', ');

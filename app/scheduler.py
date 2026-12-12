@@ -719,6 +719,9 @@ def start():
     from .meta import post_due as meta_due
     add(when_on("meta.use", meta_due), "interval", minutes=10, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=5))  # Instagram Reels + Facebook when a Short is public
+    from .promo import due as promo_due  # the Super Admin's promo Reels at their times (owner's copy only, not per customer)
+    sch.add_job(promo_due, "interval", minutes=10, max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc) + timedelta(minutes=7))
     from .threads import post_due as threads_due
     add(when_on("meta.use", threads_due), "interval", minutes=10, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=8))  # the same Shorts on Threads (8 a day max)
