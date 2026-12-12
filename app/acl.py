@@ -426,6 +426,8 @@ ROUTES = [
     ("POST", "/api/films/{cid}/discard", "videos.films", "Discarded a cinematic film"),  # clips.discard inside
     ("GET", "/api/settings/comment", SIGNED, None),
     ("POST", "/api/settings/comment", "uploads.comment", "Changed the first comment"),
+    ("GET", "/api/settings/review-auto", SIGNED, None),
+    ("POST", "/api/settings/review-auto", "uploads.auto", "Changed how long clips wait for review before going up"),
     ("POST", "/api/clips/{cid}/comment", "uploads.comment", None),
     ("POST", "/api/clips/{cid}/captions", "clips.captions", None),
     ("POST", "/api/clips/{cid}/tts", "clips.voice", None),

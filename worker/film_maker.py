@@ -728,7 +728,8 @@ def omni_lines(texts: list[str], voice: str, out: pathlib.Path, log, timeout: fl
     t0 = time.time()
     one = ["--one-take"] if os.environ.get("CLIPSTUDIO_OMNI_PER_LINE") != "1" else []  # one take + cut at the pauses
     proc = subprocess.Popen([str(py), str(OMNI_SCRIPT), "--studio", str(OMNI_STUDIO), "--voice", voice, "--lines", str(lj),
-                             "--out", str(out), *one], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, **HIDE)
+                             "--out", str(out), *one], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding="utf-8", errors="replace", env=env, **HIDE)
     try:
         so, se = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -803,7 +804,7 @@ def picture_box(path: pathlib.Path, ffmpeg: str, dur: float) -> str:
 
 
 def _duration(path: pathlib.Path, ffmpeg: str) -> float:
-    r = subprocess.run([ffmpeg, "-i", str(path)], capture_output=True, text=True, **HIDE)
+    r = subprocess.run([ffmpeg, "-i", str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace", **HIDE)
     m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr or "")
     return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
 
@@ -1121,7 +1122,7 @@ def build_base(shots: list[dict], sources: dict, size: str, proj: pathlib.Path, 
             vf = (src.get("box") or "") +                 f"scale={int(W * 1.08)}:{int(H * 1.08)}:force_original_aspect_ratio=increase,crop={W}:{H}:{pan}:y='(ih-oh)/2'"
         cmd += ["-an", "-vf", vf + ",setsar=1,fps=30,format=yuv420p", "-t", f"{d:.3f}", "-c:v", "libx264", "-preset", "veryfast",
                 "-crf", "19", "-g", "30", "-r", "30", str(out)]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, **HIDE)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, **HIDE)
         if r.returncode != 0 or not out.exists():
             raise RuntimeError("a shot could not be cut: " + (r.stderr or "")[-300:])
         files.append(out)

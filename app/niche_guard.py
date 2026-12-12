@@ -267,6 +267,8 @@ def why_off(prof: dict | None, title: str, tags, creator_url: str | None = None,
     if bad:  # wins over everything below: a typical creator, a niche word, too little to judge by
         return ("Its source video (“" + str(title or "")[:70] + "”) is about “" + bad + "”, which this channel never posts "
                 + BLOCKED_MARK + ".")
+    if mode in ("film", "compilation"):
+        return ""  # a story film / long video: made from material already checked (films check blocked words themselves)
     if prof.get("niche") is False:
         return ""  # a channel without a niche: only its blocked words are checked
     if creator_url and creator_url in prof["typical"]:

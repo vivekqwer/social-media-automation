@@ -85,6 +85,8 @@ def with_links(desc: str | None, skip: str = "youtube") -> str:
     head, tail = d.split(mark, 1) if mark in d else (d, None)
     head = strip(head).rstrip()
     b = block(skip)
+    if b and tail is None and len(head.encode()) + len(b.encode()) + 2 > DESC_MAX:
+        return d  # no room: the video's own text (a film's photo / footage credits) is never cut for the links
     if b:
         head = _cut(head, DESC_MAX - len(b.encode()) - 2)
         head = head + ("\n\n" if head.strip() else "") + b
