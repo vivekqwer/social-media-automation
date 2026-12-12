@@ -53,10 +53,10 @@ def build_ass(cues: list, style: dict, W: int, H: int, path: Path, overlays: lis
         text = ass_text(c.get("t", ""))
         if text:
             lines.append(f"Dialogue: 0,{_ass_time(float(c['s']))},{_ass_time(float(c['e']))},Default,,0,0,0,,{text}")
-    if credit:  # small, always-visible credit to the original creator (top-left)
+    if credit:  # small, always-visible credit to the original creator (top-left, below the phone's back-arrow row: 11.5% down)
         csz = max(18, int(H * 0.022))
         ctext = ass_text(credit).replace("\\N", " ")
-        lines.append(f"Dialogue: 2,0:00:00.00,9:59:59.00,Default,,0,0,0,,{{\\an7\\pos({int(W * 0.03)},{int(H * 0.025)})\\fs{csz}\\bord2\\shad0\\c&HFFFFFF&\\1a&H30&}}{ctext}")
+        lines.append(f"Dialogue: 2,0:00:00.00,9:59:59.00,Default,,0,0,0,,{{\\an7\\pos({int(W * 0.03)},{int(H * 0.115)})\\fs{csz}\\bord2\\shad0\\c&HFFFFFF&\\1a&H30&}}{ctext}")
     if banner and banner.get("lines"):  # the title on every frame: first line white, second yellow
         parts = [ass_text(x).replace("\\N", " ") for x in banner["lines"]]
         text = parts[0] + ("\\N{\\c&H00D7FF&}" + parts[1] if len(parts) > 1 else "")
@@ -196,9 +196,12 @@ def needs_cut(clip) -> bool:
 def build_filter(clip: Clip, W: int, H: int, dur: float, workdir: Path, has_voice: bool, has_audio: bool = True,
                  credit: str = "", subject: float | None = None, src_size: tuple | None = None,
                  voice_dur: float = 0.0, banner: dict | None = None, cta: dict | None = None,
-                 ass_name: str = "captions.ass", extra_ass: list | None = None, punch: str | None = None) -> str:
+                 ass_name: str = "captions.ass", extra_ass: list | None = None, punch: str | None = None,
+                 music: tuple | None = None) -> str:
     """ass_name / extra_ass / punch: the Short's opening (app/hookopen.py) uses its own subtitle file with its big
-    words, and a quick zoom on the picture (under the title band, which stays still)."""
+    words, and a quick zoom on the picture (under the title band, which stays still).
+    music = (input index, seconds into the track, fade out at the end): nobody speaks in the clip, so its own sound is
+    left out and the background track plays instead (app/music.py)."""
     mode = layout(clip, W, H, src_size)
     sx = f"max(0,min(iw-ow,{subject}*iw-ow/2))" if subject is not None else "(iw-ow)/2"
     if mode == "pad":
@@ -252,7 +255,11 @@ def build_filter(clip: Clip, W: int, H: int, dur: float, workdir: Path, has_voic
     vol = max(0.0, min(3.0, float(clip.orig_volume if clip.orig_volume is not None else 1.0)))
     fc = head + f"[{'base2' if banner else pic}]{','.join(chain)}[v];"
     same = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"  # both tracks in one format before mixing
-    if has_audio:
+    if music is not None and not has_voice:
+        from .music import chain as music_chain
+
+        fc += music_chain(music[0], music[1], dur, music[2] if len(music) > 2 else True) + "[a0];"
+    elif has_audio:
         fc += f"[0:a]volume={vol},{same},apad[a0];"  # pad: a short source audio track must not cut the clip short
     else:
         fc += f"anullsrc=r=44100:cl=stereo,atrim=duration={dur:.2f}[a0];"
@@ -348,6 +355,21 @@ def render_clip(project: Project, clip: Clip) -> Path:
     if banner:
         banner["idx"] = 2 if has_voice else 1
         cmd += ["-loop", "1", "-i", banner["path"]]
+    mkey, mus = None, None
+    if not has_voice:
+        try:
+            from . import music
+
+            mkey = music.pick(clip, project)
+            mpath = music.path_of(mkey)
+            if mkey and mpath:
+                mus = (1 + (1 if banner else 0), music.teaser_len(clip), True)
+                cmd += ["-stream_loop", "-1", "-i", str(mpath)]
+            else:
+                mkey = None
+        except Exception as e:  # noqa: BLE001  (music is an extra: the clip is made with its own sound)
+            mkey, mus = None, None
+            _note("Putting background music on a Short", e)
     cta = None
     try:
         from .reminder import plan
@@ -360,7 +382,8 @@ def render_clip(project: Project, clip: Clip) -> Path:
         "-filter_complex", build_filter(clip, W, H, dur, workdir, has_voice, has_audio,
                                          f"Credit: {project.channel}" if clip.credit_on is not False and project.channel else "",
                                          _subject(clip, src, project, layout(clip, W, H, size)), size,
-                                         stream_seconds(Path(clip.voice_path), "a:0") if has_voice else 0.0, banner, cta),
+                                         stream_seconds(Path(clip.voice_path), "a:0") if has_voice else 0.0, banner, cta,
+                                         music=mus),
         "-map", "[v]", "-map", "[a]",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-t", f"{dur:.2f}", "body.tmp.mp4",
@@ -370,6 +393,7 @@ def render_clip(project: Project, clip: Clip) -> Path:
         (workdir / "body.tmp.mp4").unlink(missing_ok=True)
         raise RuntimeError("ffmpeg failed: " + r.stderr[-600:])
     (workdir / "body.tmp.mp4").replace(workdir / "body.mp4")  # a half-written file never becomes the video
+    clip.music = mkey  # what the video has now: the credit in the texts follows this (app/music.py)
     shutil.copyfile(workdir / "body.mp4", workdir / "out.tmp.mp4")
     (workdir / "out.tmp.mp4").replace(workdir / "out.mp4")
     return workdir / "out.mp4"
@@ -527,6 +551,11 @@ def run_render(clip_id: int):
         try:
             clip.output_path = extra["output_path"] = str(render_clip(project, clip))  # the thumbnail needs it
             extra["cut_v"] = cut_version(clip)  # a Short made now starts and ends on a hard cut (CUT_VERSION)
+            extra["music"] = clip.music
+            if clip.description:  # the music credit, exactly for what the video has (none = taken out)
+                from .music import with_credit
+
+                clip.description = extra["description"] = with_credit(clip.description, clip.music)
             final = "queued" if (clip.autoqueue and clip.title and clip.description) else "rendered"
             if not clip.thumb_custom and not _keeps_thumb(clip):
                 try:

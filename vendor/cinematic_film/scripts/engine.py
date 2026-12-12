@@ -138,11 +138,11 @@ class Doc:
         if not tp.exists():
             raise SystemExit(f"{tp} not found: record a voice (or a scratch track with tts_say.py), "
                              "then run split_takes.py and build_narration.py first")
-        self.timing = json.loads(tp.read_text())
+        self.timing = json.loads(tp.read_text(encoding="utf-8"))
         self.seg = {s["id"]: s for s in self.timing["segments"]}
         self.duration = self.timing["total_duration"]
         mp = self.prep / "photos" / "meta.json"
-        self.meta = json.loads(mp.read_text()) if mp.exists() else {}
+        self.meta = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else {}
 
     def L(self, i):
         """Start of narration line i (seconds)."""
@@ -182,7 +182,7 @@ class Doc:
         p = self.prep / f"map_{name}.json"
         if not p.exists():
             raise SystemExit(f"{p} not found: add the map to map.json and run make_map.py")
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------- resources
@@ -197,7 +197,7 @@ class Res:
         self.screen_scale = 1.0
         self.view = skia.Rect.MakeXYWH(-80000, -60000, 160000, 120000)
         mp = self.prep / "photos" / "meta.json" if self.prep else None
-        self.meta = json.loads(mp.read_text()) if mp and mp.exists() else {}
+        self.meta = json.loads(mp.read_text(encoding="utf-8")) if mp and mp.exists() else {}
 
     def image(self, key, max_side=None):
         if key not in self.imgs:

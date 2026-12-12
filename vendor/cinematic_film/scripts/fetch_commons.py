@@ -97,7 +97,7 @@ def download(url, dst):
 
 def cmd_get(a):
     proj = pathlib.Path(a.project)
-    spec = json.loads((proj / "photos.json").read_text())
+    spec = json.loads((proj / "photos.json").read_text(encoding="utf-8"))
     dst_dir = proj / "assets" / "photos"; dst_dir.mkdir(parents=True, exist_ok=True)
     refused = 0
     for p in spec["photos"]:
@@ -133,14 +133,14 @@ def cmd_get(a):
             print(f"{p['id']}: {fname}  [{p.get('license') or 'LICENCE NOT RECORDED'}]")
         else:
             print(f"{p['id']}: no 'commons' or 'url' and no file in assets/photos/; add one")
-    (proj / "photos.json").write_text(json.dumps(spec, indent=1, ensure_ascii=False) + "\n")
+    (proj / "photos.json").write_text(json.dumps(spec, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     if refused:
         sys.exit(f"{refused} image(s) not downloaded; replace them or decide on the rights yourself")
 
 
 def cmd_credits(a):
     proj = pathlib.Path(a.project)
-    spec = json.loads((proj / "photos.json").read_text())
+    spec = json.loads((proj / "photos.json").read_text(encoding="utf-8"))
     rows, unclear = [], []
     for p in spec["photos"]:
         lic = p.get("license") or "NOT RECORDED"
@@ -153,7 +153,7 @@ def cmd_credits(a):
         md += "\n## Recreations drawn in code\n\n" + "\n".join(f"- {r}" for r in recs) + "\n"
     if unclear:
         md += f"\n**Rights unclear:** {', '.join(unclear)}. Verify or replace before publishing anything monetised.\n"
-    (proj / "credits.md").write_text(md)
+    (proj / "credits.md").write_text(md, encoding="utf-8")
     print(f"credits.md: {len(rows)} images" + (f", rights unclear for {', '.join(unclear)}" if unclear else ", all free"))
 
 

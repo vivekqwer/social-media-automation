@@ -1,0 +1,10 @@
+Background music used by app/music.py (Shorts in which nobody speaks).
+All four tracks by Kevin MacLeod (incompetech.com), re-encoded to 128 kbps MP3, otherwise unchanged.
+Licensed under Creative Commons: By Attribution 4.0 License - http://creativecommons.org/licenses/by/4.0/
+
+happy_alley.mp3               "Happy Alley" Kevin MacLeod (incompetech.com)               ISRC USUAN1100482
+chipper_doodle_v2.mp3         "Chipper Doodle v2" Kevin MacLeod (incompetech.com)         ISRC USUAN1100855
+paradise_found.mp3            "Paradise Found" Kevin MacLeod (incompetech.com)            ISRC USUAN2300000
+monkeys_spinning_monkeys.mp3  "Monkeys Spinning Monkeys" Kevin MacLeod (incompetech.com)  ISRC USUAN1400011
+
+Every video that carries one of them names it in its text (YouTube description, Instagram / Facebook caption, Threads post).

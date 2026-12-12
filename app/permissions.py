@@ -254,20 +254,27 @@ def _channel_text(it: dict) -> str:
 _desc_trust: dict = {}  # (account, channel id) -> (address, trusted) from the last lookup_emails
 
 
-def lookup_emails(channel_ids: list[str]) -> dict:
-    """{channel_id: public email} from channel descriptions (1 quota unit per 50 channels)."""
+def lookup_emails(channel_ids: list[str], force: bool = False, status: dict | None = None) -> dict:
+    """{channel_id: public email} from channel descriptions (1 quota unit per 50 channels).
+    force: creator discovery (it already holds its own search allowance) only needs the reserve to be untouched, not
+    room for every waiting upload. status: gets {"failed": True} when a lookup could not be made (budget / YouTube
+    error), so "no e-mail" and "could not look" are told apart."""
     from . import creator_email as ce, quota, youtube
 
     out = {}
     for i in range(0, len(channel_ids), 50):
         batch = channel_ids[i:i + 50]
-        if not _budget_ok(1):
+        if not (quota.DAILY_UNITS - quota.used() > quota.RESERVE // 2 if force else _budget_ok(1)):
+            if status is not None:
+                status["failed"] = True
             return out
         try:
             r = youtube.client().channels().list(part="snippet,brandingSettings", id=",".join(batch), maxResults=50).execute()
             quota.spend("read")
         except Exception as e:  # noqa: BLE001
             _yt_error(e, "looking up creators' emails")
+            if status is not None:
+                status["failed"] = True
             return out
         for it in r.get("items", []):
             sn = it.get("snippet") or {}
@@ -707,6 +714,25 @@ def listing() -> list[dict]:
         out.append(v)
     return sorted(out, key=lambda c: ({"replied": 0, "new": 1, "asked": 2, "granted": 3, "skipped": 4, "declined": 5}
                                       .get(c["status"], 6), c["name"]))
+
+
+def skip_no_email_once() -> dict:
+    """Once (owner's copy): creators waiting in the inbox as "new" that have no e-mail address although it was looked up
+    (email_checked) are marked skipped: nothing can be mailed to them and they only hide the creators who can be.
+    Nobody is deleted; a skipped creator can be set to new again by hand."""
+    if get_setting("perm_noemail_cleaned"):
+        return {"done": False}
+    n = 0
+    with _lock():
+        d = _load()
+        for c in d.values():
+            if c.get("status") == "new" and not c.get("email") and not c.get("mailed") and c.get("email_checked"):
+                c["status"], c["skipped_at"], c["skip_note"] = "skipped", _now_iso(), "no public e-mail address"
+                n += 1
+        if n:
+            _save(d)
+    set_setting("perm_noemail_cleaned", _now_iso())
+    return {"done": True, "skipped": n}
 
 
 def set_status(cid: str, status: str) -> dict:

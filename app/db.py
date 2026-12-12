@@ -190,6 +190,7 @@ class Clip(Base):
     fetch_tries = Column(Integer, default=0)  # times a helper took the download job
     job_lease = Column(DateTime)  # a helper took this clip's job at; others wait until it expires
     credit_on = Column(Boolean, default=True)  # small 'Credit: channel' text on the video
+    music = Column(String(40))  # background track key in the finished video (app/music.py); None = its own sound
     thumb_face = Column(Boolean, default=True)  # put my face (channel's or default) on the thumbnail
     yt_state = Column(String(60))  # last state seen on YouTube: ok | removed | rejected:<reason> | blocked:<n> ...
     yt_checked_at = Column(DateTime)

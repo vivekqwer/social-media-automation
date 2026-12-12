@@ -2115,7 +2115,7 @@ def reupload_clip(cid: int, body: ReuploadIn):
             "project_id", "start", "end", "aspect", "overlays", "effects", "voice_text", "voice_offset", "orig_volume",
             "title", "description", "tags", "destination_id", "captions", "caption_style", "thumb_text", "thumb_face",
             "credit_on", "fit", "voice_fit", "reframe", "short_cover", "frame_title", "cta_on", "sub_anim_on", "hook_on", "comment_on",
-            "comment_text")}, status="draft")
+            "comment_text", "music")}, status="draft")  # music: a reused video keeps its track's credit
         s.add(new)
         s.commit()
         c.reuploaded_as = new.id
@@ -2652,6 +2652,25 @@ def face_size_set(body: FaceSizeIn):
 
 class QueueCapIn(BaseModel):
     cap: int = Field(ge=10, le=300)
+
+
+class ReviewAutoIn(BaseModel):
+    hours: float = Field(ge=0, le=168)
+
+
+@app.get("/api/settings/review-auto")
+def review_auto_get():
+    """Hours a clip waits for the owner's approval before it goes up by itself (0 = never by itself)."""
+    from . import review_auto
+
+    return {"hours": review_auto.hours(), "usual": review_auto.DEFAULT_HOURS}
+
+
+@app.post("/api/settings/review-auto")
+def review_auto_set(body: ReviewAutoIn):
+    from . import review_auto
+
+    return {"hours": review_auto.set_hours(body.hours)}
 
 
 @app.get("/api/settings/queue-cap")
@@ -3264,6 +3283,14 @@ class MetaTargetsIn(BaseModel):
     instagram: bool | None = None
 
 
+class ThreadsIn(BaseModel):
+    token: str = Field(min_length=20, max_length=1000)
+
+
+class MetaBackfillIn(BaseModel):
+    on: bool
+
+
 class MetaAppIn(BaseModel):
     app_id: str = Field("", max_length=30)
     app_secret: str = Field("", max_length=64)
@@ -3309,6 +3336,105 @@ def meta_toggle():
     from . import meta
 
     set_setting("meta_on", "0" if get_setting("meta_on") != "0" else "1")
+    return meta.status()
+
+
+@app.get("/api/threads")
+def threads_status():
+    from . import threads
+
+    return threads.status()
+
+
+@app.post("/api/threads/setup")
+def threads_setup(body: ThreadsIn):
+    from . import threads
+
+    try:
+        return threads.setup(body.token)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Could not reach Threads: {str(e)[:150]}")
+
+
+@app.post("/api/threads/toggle")
+def threads_toggle():
+    from . import threads
+
+    return threads.toggle()
+
+
+@app.delete("/api/threads")
+def threads_disconnect():
+    from . import threads
+
+    threads.disconnect()
+    return threads.status()
+
+
+class MusicIn(BaseModel):
+    on: bool
+
+
+@app.get("/api/music")
+def music_status():
+    from . import music
+
+    return music.status()
+
+
+@app.post("/api/music")
+def music_set(body: MusicIn):
+    from . import music
+
+    return music.set_on(body.on)
+
+
+class SocialsIn(BaseModel):
+    youtube: str = ""
+    instagram: str = ""
+    facebook: str = ""
+    threads: str = ""
+
+
+@app.get("/api/socials")
+def socials_get():
+    from . import socials
+
+    return socials.status()
+
+
+@app.post("/api/socials")
+def socials_set(body: SocialsIn):
+    from . import socials
+
+    try:
+        socials.save(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return socials.status()
+
+
+class LinksBackfillIn(BaseModel):
+    on: bool
+
+
+@app.post("/api/socials/backfill")
+def socials_backfill(body: LinksBackfillIn):
+    """Old videos on YouTube get the links too (20 a day, most watched first, uploads first)."""
+    from . import socials
+
+    set_setting(socials.BACKFILL_KEY, "1" if body.on else "0")
+    return socials.status()
+
+
+@app.post("/api/meta/backfill")
+def meta_backfill(body: MetaBackfillIn):
+    """Also post the Shorts that were on YouTube before Instagram was connected (a few a day, most watched first)."""
+    from . import meta
+
+    set_setting("meta_backfill", "1" if body.on else "0")
     return meta.status()
 
 
@@ -3360,10 +3486,10 @@ def clip_crosspost(cid: int):
             raise HTTPException(409, "Already posted to Instagram / Facebook.")
         if not meta.is_public(c):
             raise HTTPException(409, "The video is not public on YouTube yet. It is posted by itself when it goes public.")
-        if c.meta_result and not meta._ig_pending(c.meta_result):  # the last try failed: try again
-            c.meta_result = None
+        if meta._started(c.meta_result) and not meta._ig_pending(c.meta_result):  # the last try failed: try again
+            c.meta_result = {k: v for k, v in (c.meta_result or {}).items() if k.startswith("threads")} or None
             s.commit()
-        elif c.meta_result:
+        elif meta._started(c.meta_result):
             raise HTTPException(409, "Instagram is still processing this video. It is published by itself in a few minutes.")
     executor.submit(meta.crosspost, cid)
     return {"started": True}

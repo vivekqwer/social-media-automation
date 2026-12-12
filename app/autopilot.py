@@ -40,6 +40,14 @@ def queue_cap() -> int:
     return min(max(n, QUEUE_CAP_RANGE[0]), QUEUE_CAP_RANGE[1]) if n else MAX_QUEUED_PER_DEST
 
 
+CAP_SKIP = "already has {n} clips waiting (the most one creator may have); this video is kept for later"
+
+
+def creator_share_cap() -> int:
+    """The most clips of ONE Creative Commons creator that may wait for a channel: a quarter of the queue, at least 8."""
+    return max(8, queue_cap() // 4)
+
+
 def disk_free_gb() -> float | None:
     import shutil
 
@@ -55,6 +63,19 @@ def min_free_gb() -> float:
     from . import tenant
 
     return MIN_FREE_GB if tenant.current() == tenant.OWNER else max(MIN_FREE_GB, CUSTOMER_MIN_FREE_GB)
+
+
+def plain_look() -> bool:
+    """Owner's copy: new clips come without the title card + creator's face and without the like/subscribe sticker (28-day
+    Analytics 2026-12-06: 55% swiped away at once; the big Indian food Shorts open on the food). Setting plain_look = "0"
+    brings the old look back for clips made from then on; clips already made keep theirs."""
+    from . import tenant
+    from .db import get_setting
+
+    try:
+        return tenant.current() == tenant.OWNER and (get_setting("plain_look") or "1") != "0"
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def review_waiting(s) -> int:
@@ -200,6 +221,13 @@ def _process_video(s, ch: Channel, vid: str, log: list, mode: str | None = None,
         log.append(f"skip {vid}: {low}")
         plan.count("not_popular")
         return False
+    if mode == "cc" and info.get("channel"):  # no single Creative Commons creator may fill the queue (mixed channel, fewer repeats)
+        mine = s.query(Clip).join(Project, Project.id == Clip.project_id).filter(
+            Clip.destination_id == ch.destination_id, Clip.status.in_(["queued", "fetching", "rendering"]),
+            Project.channel == info["channel"]).count()
+        if mine >= creator_share_cap():
+            log.append(f"skip {vid}: {info['channel']} {CAP_SKIP.format(n=mine)}")
+            return False
     p = Project(url=f"https://www.youtube.com/watch?v={vid}", mode=mode,
                 permission_note=note if note is not None else ch.permission_note, channel_ref=ch.id, **info)
     if not p.heatmap:
@@ -263,13 +291,22 @@ def _make_clips(s, ch: Channel, p: Project, log: list):
             track = fetch_track(p.video_id)
         except Exception as e:  # noqa: BLE001
             track_err = e
-    for m in moments[:ch.clips_per_video]:
+    from .quality import moment_taken
+
+    fresh = [m for m in moments if not moment_taken(s, p.id, ch.destination_id, m["start"], m["end"])]
+    if len(fresh) < len(moments):
+        log.append(f"{p.video_id}: {len(moments) - len(fresh)} moment(s) already clipped for this channel, not made again")
+    if not fresh:
+        return
+    for m in fresh[:ch.clips_per_video]:
         full = acl.room_for_clip()  # the account's clips-a-day limit and storage
         if full:
             log.append(f"stopped: {full}")
             break
         c = Clip(project_id=p.id, start=m["start"], end=m["end"], aspect=ch.aspect, effects=["fade"],
                  destination_id=ch.destination_id, credit_on=ch.mode != "own")
+        if plain_look():  # the food itself in the first second: no title card + face on top, no "SUBSCRIBED" sticker
+            c.frame_title, c.sub_anim_on = False, False
         if track and fix_on("clips.short"):  # end in a pause of the speech (+-3 s), not in the middle of a word
             better = natural_end(track, float(c.start), float(c.end), p.duration)
             if better:
@@ -482,6 +519,10 @@ def run_channel(channel_id: int):
                         if refused >= plan.MAX_REFUSALS_PER_RUN:
                             log.append(f"stopped for now: {refused} videos in a row were not popular enough")
                             break
+                    elif log and "the most one creator may have" in log[-1]:
+                        seen.discard(vid)  # not used up: it can be clipped once that creator's clips have gone up
+                        ch.seen = list(seen)
+                        s.commit()
                     elif not topic and log and strikes.BLOCKED_SKIP in log[-1]:
                         ch.auto = False  # this channel's own videos are all from the struck creator: stop, do not go on
                         log.append("source stopped")

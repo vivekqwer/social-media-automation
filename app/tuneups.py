@@ -31,6 +31,8 @@ MIN_LEN = 8.0
 MIG_LEN = "mig_clip_len_20"
 MIG_POSTS = "mig_posts_per_day_2"
 MIG_FIVE = "mig_posts_per_day_5"
+MIG_US = "mig_us_times"
+US_TIMES = "18:00, 22:30, 01:30, 05:30, 07:30"  # IST: 8:30 am, 12:00, 3:00 pm, 7:00 pm, 9:00 pm in New York (and evening in India)
 POSTS_KEY = "posts_per_day"  # {"n", "times", "at"}
 IST = -330  # JS getTimezoneOffset() of India
 TIMES = {1: "18:00", 2: "13:00, 19:00", 3: "10:00, 14:00, 19:00", 4: "10:00, 13:00, 16:00, 19:00",
@@ -234,6 +236,27 @@ def migrate_five(background: bool = True) -> dict:
     return {"done": True, **res}
 
 
+def migrate_us_times() -> dict:
+    """Owner (2026-12-06): USA first, Indians second. Once: 5 a day at US-friendly times; the waiting clips that are not on
+    YouTube yet move onto them (no YouTube call; clips due within 48 h and videos already on YouTube keep their time)."""
+    if get_setting(MIG_US):
+        return {"done": False, "why": "already done"}
+    if not get_setting(MIG_FIVE):
+        return {"done": False, "why": "five a day not set yet"}
+    with SessionLocal() as s:
+        has = s.query(Channel).filter((Channel.kind.is_(None)) | (Channel.kind != "viral")).count()
+    if not has:
+        return {"done": False, "why": "no sources yet"}
+    res = set_posts_per_day(5, US_TIMES, IST)
+    try:
+        res["respaced"] = respace_waiting(ahead=True)
+    except Exception:  # noqa: BLE001
+        log.exception("US times: re-spacing the waiting clips failed")
+        return {"done": False, "why": "re-spacing failed"}  # tried again at the next start
+    set_setting(MIG_US, json.dumps({"at": utcnow().isoformat() + "Z", **res}, default=str))
+    return {"done": True, **res}
+
+
 def migrate_owner() -> dict:
     """At start-up, the owner's copy only. Never raises."""
     from . import tenant
@@ -246,6 +269,9 @@ def migrate_owner() -> dict:
                 out["clip_len"] = migrate_clip_len()
             out["five"] = migrate_five()  # 5 a day from today (once); when the budget cannot hold it, the 2 a day below
             out["posts"] = migrate_posts()
+            out["us"] = migrate_us_times()
+            from .permissions import skip_no_email_once
+            out["inbox"] = skip_no_email_once()
     except Exception:  # noqa: BLE001
         log.exception("tune-ups at start-up")
     return out
@@ -431,6 +457,7 @@ def respace_waiting(dry: bool = False, times: str | None = None, tz: int | None 
 
     from sqlalchemy import update
 
+    from . import quota
     from .autopilot import SLOT_LOCK, _slot_from_times, fit_capacity
     from .db import Clip, Project
 
@@ -469,7 +496,7 @@ def respace_waiting(dry: bool = False, times: str | None = None, tz: int | None 
             # that, only earlier). A day may hold up to n videos: the ones on YouTube that day (and the clips that keep
             # their own times) count, and no clip goes at the exact time of one of them. Days are filled from two days
             # ahead (time for the clip to be made and uploaded) — also a day freed when a video was kept private
-            day = lambda t: (t - timedelta(minutes=tz)).date()  # noqa: E731  (the IST day of a naive-UTC time)
+            day = lambda t: quota.pt_day_of(t)  # noqa: E731  (the YouTube quota day of a naive-UTC time: the same day the upload budget is counted in, fit_capacity)
             held = [t for (t,) in s.query(Clip.publish_at).filter(
                 Clip.destination_id == dest, Clip.youtube_id.isnot(None), Clip.kept_private.isnot(True),
                 Clip.removed_at.is_(None), Clip.publish_at.isnot(None), Clip.publish_at > now,

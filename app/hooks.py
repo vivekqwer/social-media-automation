@@ -276,7 +276,38 @@ def _shorten(topic: str, n: int) -> str:
     return " ".join(words)
 
 
-def hook_title(project: Project, clip: Clip, lang: str = "en", lead: str | None = None, hint: str | None = None,
+def _frame(tpl: str) -> tuple:
+    """The fixed words of a template before and after the topic ("Is This The Best", "Ever?"), emoji removed, lower case."""
+    pre, _s, post = tpl.partition("{t}")
+    clean = lambda x: " ".join(_EMOJI.sub(" ", x).lower().split())  # noqa: E731
+    return clean(pre), clean(post)
+
+
+def _frame_used(tpl: str, recent: str) -> bool:
+    pre, post = _frame(tpl)
+    if not pre and not post:
+        return False
+    for line in recent.splitlines():
+        i = line.find(pre) if pre else 0
+        if i >= 0 and (not post or line.find(post, i + len(pre)) >= 0):
+            return True
+    return False
+
+
+def _recent_titles(clip: Clip, n: int = 12) -> str:
+    """The channel's last n titles (not this clip's own), one lower-case text: a template whose fixed words are in it is
+    skipped, so the same "Is This The Best … Ever?" does not come back every day."""
+    try:
+        with SessionLocal() as s:
+            q = s.query(Clip.title).filter(Clip.destination_id == getattr(clip, "destination_id", None),
+                                           Clip.id != (getattr(clip, "id", None) or 0), Clip.title.isnot(None))
+            rows = q.order_by(Clip.id.desc()).limit(n).all()
+        return chr(10).join(" ".join(_EMOJI.sub(" ", str(r[0])).lower().split()) for r in rows)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _hook_core(project: Project, clip: Clip, lang: str = "en", lead: str | None = None, hint: str | None = None,
                rank: int | None = None) -> str:
     """A short hook title for one clip (deterministic: the same clip always gets the same title)."""
     lang = lang if lang in TEMPLATES else "en"
@@ -294,17 +325,89 @@ def hook_title(project: Project, clip: Clip, lang: str = "en", lead: str | None 
     rank = sibling_rank(clip) if rank is None else rank
     start = (_key_hash(project.video_id or project.title or "") + rank) % len(pool)
     best = None
-    for k in range(len(pool)):  # this clip's own template first; one that keeps the title short if it is too long
-        tpl = pool[(start + k) % len(pool)]
+    recent = _recent_titles(clip)
+    order = [pool[(start + k) % len(pool)] for k in range(len(pool))]
+    fresh = [tp for tp in order if not _frame_used(tp, recent)]  # a frame the channel did not use in its last titles
+    tries = 0
+    for tpl in fresh + [tp for tp in order if tp not in fresh]:  # unused frames first, then this clip's own order
         room = AIM - len(tpl.replace("{t}", ""))
         t = tpl.replace("{t}", _shorten(topic, max(room, 12)))
         if best is None:
             best = t
         if len(t) <= AIM:
             return t
-        if k >= 2:
+        tries += 1
+        if tries >= 3:
             break
     return (best or topic)[:HARD_MAX].rstrip()
+
+
+_PRICE = re.compile(r"(?:₹|\brs\.?|\brupees?\b|\binr\b)\s?(\d{1,5})(?!\d)", re.I)
+_PRICE_AFTER = re.compile(r"\b(\d{1,5})\s?(?:rs\b|rupees?\b|/-)", re.I)
+TAG_MAX = 100  # YouTube's title limit; the hashtags only go on when they fit
+
+
+_CITIES = ("agra", "delhi", "mumbai", "kolkata", "hyderabad", "lucknow", "indore", "jaipur", "amritsar", "varanasi",
+           "banaras", "patna", "ahmedabad", "surat", "pune", "nagpur", "bhopal", "kanpur", "chennai", "bangalore", "bengaluru",
+           "chandigarh", "ludhiana", "jodhpur", "udaipur", "ranchi", "nashik", "vadodara", "rajkot")
+
+
+def _place(title: str, topic: str) -> str:
+    """The Indian city named in the source title, written like a title, unless the topic already holds it ('')."""
+    low = (title or "").lower()
+    for c in _CITIES:
+        if re.search(r"(?<![a-z])" + c + r"(?![a-z])", low) and c not in (topic or "").lower():
+            return c.title()
+    return ""
+
+
+def _price(title: str) -> str:
+    m = _PRICE.search(title or "") or _PRICE_AFTER.search(title or "")
+    return m.group(1) if m else ""
+
+
+def _dish_tag(project: Project, topic_text: str) -> str:
+    """#dish for the strongest Indian dish word of the source title (the way the big Indian food channels tag), else
+    #indianfood when the source is Indian food, else ''."""
+    from . import niche_guard
+
+    words = re.findall(r"[a-z]+", (str(project.title or "") + " " + topic_text).lower())
+    dish = next((w for w in words if w in niche_guard.INDIAN_WORDS and len(w) > 3 and w not in
+                 ("indian", "india", "desi", "south", "north", "hindi", "bharat", "street")), "")
+    if dish:
+        return "#" + dish
+    return "#indianfood" if niche_guard.indian_ok(project.title, project.tags) else ""
+
+
+def hook_title(project: Project, clip: Clip, lang: str = "en", lead: str | None = None, hint: str | None = None,
+               rank: int | None = None) -> str:
+    """The hook title the big Indian food channels' Shorts also use: a price in the source title becomes the hook
+    ("Pindi Chole Bhature for ₹60 😱"), and "#shorts #dish" go behind it while the 100 characters allow. Every part
+    falls back to the plain hook title."""
+    base = _hook_core(project, clip, lang, lead, hint, rank)
+    try:
+        if lang == "en":
+            price = _price(str(project.title or ""))
+            topic, kind = topic_phrase(project, lead, hint if hint is not None else ((getattr(clip, "kw", None) or {}).get("hint") or ""))
+            if price and kind == "noun" and topic and 6 <= len(topic) <= 36 and "₹" not in base and not re.search(r"(?<!\d)" + price + r"(?!\d)", topic):
+                place = _place(str(project.title or ""), topic)
+                for t in ((f"{place} Famous {topic}",) if place else ()) + (topic,):
+                    cand = f"{t} for ₹{price} 😱"
+                    if len(cand) <= AIM:
+                        base = cand
+                        break
+        tags = ["#shorts"]
+        dish = _dish_tag(project, base)
+        if dish and dish.lower() not in base.lower():
+            tags.append(dish)
+        out = base
+        for tg in tags:
+            if len(out) + 1 + len(tg) <= TAG_MAX and tg.lower() not in out.lower():
+                out += " " + tg
+        return out
+    except Exception:  # noqa: BLE001  (a title is never lost to the extras)
+        log.exception("hook title extras")
+        return base
 
 
 def applies(project: Project) -> bool:

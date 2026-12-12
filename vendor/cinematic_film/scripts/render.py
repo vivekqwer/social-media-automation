@@ -48,7 +48,7 @@ def make(project, size):
 def total_ram_gb():
     try:
         if sys.platform == "darwin":
-            return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout) / 2 ** 30
+            return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout) / 2 ** 30
         with open("/proc/meminfo") as f:
             return int(f.readline().split()[1]) / 2 ** 20
     except Exception:
@@ -103,7 +103,7 @@ def main():
         from engine import Doc
         film = load_scene(proj).build_film(Doc(proj))
         cues = film.all_cues()
-        (proj / "sfx_cues.json").write_text(json.dumps({"duration": film.duration, "cues": cues, "room_tone": film.room_tone}, indent=1))
+        (proj / "sfx_cues.json").write_text(json.dumps({"duration": film.duration, "cues": cues, "room_tone": film.room_tone}, indent=1), encoding="utf-8")
         kinds = {}
         for c in cues:
             kinds[c["type"]] = kinds.get(c["type"], 0) + 1
@@ -151,7 +151,7 @@ def main():
         for b0, b1, dt in pool.imap_unordered(worker, jobs):
             print(f"  frames {b0}-{b1}: {dt:.0f}s ({(b1 - b0) / dt:.1f} fps/worker)", flush=True)
     lst = work / "list.txt"
-    lst.write_text("".join(f"file '{j[4].resolve()}'\n" for j in jobs))
+    lst.write_text("".join(f"file '{j[4].resolve()}'\n" for j in jobs), encoding="utf-8")
     out = pathlib.Path(a.out)
     out = (out if out.is_absolute() else proj / out).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)

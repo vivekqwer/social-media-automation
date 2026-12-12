@@ -432,6 +432,12 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
               <div class="cb" id="tg-box"></div></div>
             <div class="card"><div class="ch"><div><h3>Instagram + Facebook</h3><p>Every Short that goes up on YouTube is also posted as an Instagram Reel and on your Facebook Page (Creative Commons, own and original videos only).</p></div><span class="badge" id="mt-badge">…</span></div>
               <div class="cb" id="mt-box"></div></div>
+            <div class="card"><div class="ch"><div><h3>Threads</h3><p>The same Shorts also go to your Threads profile by themselves (8 a day at most), when they are public on YouTube.</p></div><span class="badge" id="th-badge">…</span></div>
+              <div class="cb" id="th-box"></div></div>
+            <div class="card"><div class="ch"><div><h3>Background music</h3><p>Shorts in which nobody speaks get one of 4 free tracks instead of their own sound; the music credit goes into the YouTube, Instagram, Facebook and Threads text by itself. Clips with talking keep their own sound.</p></div><span class="badge" id="mu-badge">…</span></div>
+              <div class="cb" id="mu-box"></div></div>
+            <div class="card"><div class="ch"><div><h3>Social links</h3><p>Every video text gets a short “Follow us” part with your other accounts (YouTube description, Instagram / Facebook caption, Threads post). Leave a box empty to leave it out.</p></div></div>
+              <div class="cb" id="so-box"></div></div>
             <div class="card"><div class="ch"><div><h3>Gmail (permission mails)</h3><p>Mails to creators go from your Gmail only when you press Send (max 5 a day); their replies come to Telegram and the Ideas page.</p></div><span class="badge" id="gm-badge">…</span></div>
               <div class="cb" id="gm-box"></div></div>
             <div class="card"><div class="ch"><div><h3>Affiliate links</h3><p>When a video's title or tags contain your keywords, the matching line is added to its description (with a short disclosure).</p></div></div>
@@ -1357,7 +1363,7 @@ async function loadDests(){
   $$('[data-pz]').forEach(b=>b.onclick=()=>once(async()=>{const on=b.dataset.on==='1';if(on&&!confirm('Resume uploads to this channel?'))return;await api(`/api/destinations/${b.dataset.pz}/${on?'resume':'pause'}`,'POST');toast(on?'Uploads resumed':'Uploads paused');loadDests()}));
   $$('[data-tlang]').forEach(sel=>sel.onchange=()=>once(async()=>{await api(`/api/destinations/${sel.dataset.tlang}/language`,'POST',{language:sel.value});
     toast({en:'English',hinglish:'Hinglish',hi:'Hindi'}[sel.value]+' titles from now on. Clips waiting for this channel are written again (not the ones you edited yourself).');loadDests()}));
-  loadFace();loadFaceSize();loadPhone();loadWhatsApp();loadBackup();loadTelegram();loadAffiliate();loadPexels();loadGmail();loadMeta();loadMe();
+  loadFace();loadFaceSize();loadPhone();loadWhatsApp();loadBackup();loadTelegram();loadAffiliate();loadPexels();loadGmail();loadMeta();loadThreads();loadMusic();loadSocials();loadMe();
 }
 function afRow(r){const d=document.createElement('div');d.className='row af';d.style.marginBottom='8px';
   d.innerHTML=`<input class="af-k" style="width:34%" placeholder="keywords, e.g. tawa, pan, cooker" value="${esc(r.keywords||'')}"><input class="af-t grow" placeholder="🍳 My kitchen gear: https://amzn.to/..." value="${esc(r.text||'')}"><button class="btn bad sm icon af-del">${ico('trash')}</button>`;
@@ -1366,6 +1372,30 @@ async function loadAffiliate(){const r=await api('/api/settings/affiliate');$('#
 $('#af-add').onclick=()=>afRow({});
 $('#af-save').onclick=()=>once(async()=>{const rules=$$('#af-list .af').map(d=>({keywords:$('.af-k',d).value,text:$('.af-t',d).value})).filter(r=>r.keywords.trim()&&r.text.trim());
   await api('/api/settings/affiliate','POST',{rules});toast('Saved — used for new videos');loadAffiliate()},$('#af-save'));
+async function loadSocials(){if(!$('#so-box'))return;let s;try{s=await api('/api/socials')}catch(e){return}
+  $('#so-box').innerHTML=s.platforms.map(p=>`<label class="f" style="margin-bottom:8px">${esc(p.name)}<input id="so-${p.key}" autocomplete="off" placeholder="https://..." value="${esc(s.links[p.key]||'')}"></label>`).join('')+`<button class="btn sm" id="so-save">Save</button>`+(s.backfill?`<div class="mut sm" style="margin-top:10px">Old videos on YouTube: ${s.backfill.done} of ${s.backfill.videos} have the links${s.backfill.on&&s.backfill.left?` · ${s.backfill.per_day} a day are added by themselves, most watched first (uploads always go first)`:''}.</div><button class="btn outline sm" id="so-bf" style="margin-top:6px">${s.backfill.on?'Stop adding links to old videos':'Add links to old videos too'}</button>`:'');
+  $('#so-save').onclick=()=>once(async()=>{const b={};s.platforms.forEach(p=>b[p.key]=$('#so-'+p.key).value.trim());await api('/api/socials','POST',b);toast('Saved — used for the next videos');loadSocials()},$('#so-save'));
+  if($('#so-bf'))$('#so-bf').onclick=()=>once(async()=>{await api('/api/socials/backfill','POST',{on:!s.backfill.on});loadSocials()},$('#so-bf'));
+}
+async function loadMusic(){if(!$('#mu-box'))return;let m;try{m=await api('/api/music')}catch(e){return}const b=$('#mu-badge');b.className='badge '+(m.on?'uploaded':'outline');b.textContent=m.on?'On':'Off';
+  $('#mu-box').innerHTML=`<ol class="mut sm" style="margin:0 0 8px;padding-left:18px;line-height:1.8">${m.tracks.map(t=>`<li>${esc(t.credit)}${t.ready?'':' <span class="badge outline">file missing</span>'}</li>`).join('')}</ol>
+    <div class="mut sm" style="margin-bottom:8px">Waiting clips are made again by themselves so they get it too (only clips not on YouTube yet).</div>
+    <button class="btn outline sm" id="mu-tog">${m.on?'Turn off':'Turn on'}</button>`;
+  $('#mu-tog').onclick=()=>once(async()=>{await api('/api/music','POST',{on:!m.on});loadMusic()},$('#mu-tog'));
+}
+async function loadThreads(){if(!$('#th-box'))return;let t;try{t=await api('/api/threads')}catch(e){return}const b=$('#th-badge');b.className='badge '+(t.connected&&t.on?'uploaded':t.connected?'queued':'outline');b.textContent=t.connected?(t.on?'On':'Off'):'Not connected';
+  const how=`<details class="sm" style="margin:10px 0" ${t.connected?'':'open'}><summary style="cursor:pointer;font-weight:500">How to connect</summary><ol class="mut" style="margin:8px 0 0;padding-left:18px;line-height:1.8">
+    <li>Open <b>developers.facebook.com</b> → your app (the same one as Instagram is fine) → <b>Add use case → Access the Threads API</b>.</li>
+    <li>In that use case add the permissions <code>threads_basic</code> and <code>threads_content_publish</code>, and add your Threads profile as a <b>Threads tester</b> (then accept it in Threads → Settings → Account → Website permissions).</li>
+    <li>Open <b>Threads Graph API Explorer</b> (or the use case's <b>User token generator</b>) → generate a token for your profile, then press <b>Get long-lived token</b> there (it lasts 60 days) → paste that token below → <b>Connect</b>. After that it is renewed by itself every month.</li></ol></details>`;
+  $('#th-box').innerHTML=(t.error?`<div class="alert bad" style="margin-bottom:8px"><span>${esc(t.error)}</span></div>`:'')+(t.connected?`<div>Threads: <b>@${esc(t.username||'')}</b>${t.pending?` · <span class="mut">${t.pending} post${t.pending===1?'':'s'} being processed</span>`:''}</div>
+    <div class="row" style="margin-top:8px"><button class="btn outline sm" id="th-tog">${t.on?'Turn off':'Turn on'}</button><button class="btn ghost sm" id="th-del">Disconnect</button></div>${how}
+    <div class="row"><input id="th-token" class="grow" type="password" autocomplete="off" placeholder="New Threads token (only to connect again)"><button class="btn outline sm" id="th-save">Connect again</button></div>`
+    :how+`<div class="row"><input id="th-token" class="grow" type="password" autocomplete="off" placeholder="Threads access token"><button class="btn" id="th-save">Connect</button></div>`);
+  $('#th-save').onclick=()=>once(async()=>{const r=await api('/api/threads/setup','POST',{token:$('#th-token').value});toast('Threads connected: @'+(r.username||''));loadThreads()},$('#th-save'));
+  if($('#th-tog'))$('#th-tog').onclick=()=>once(async()=>{await api('/api/threads/toggle','POST');loadThreads()},$('#th-tog'));
+  if($('#th-del'))$('#th-del').onclick=()=>once(async()=>{if(confirm('Disconnect Threads?')){await api('/api/threads','DELETE');loadThreads()}});
+}
 async function loadMeta(){const m=await api('/api/meta');const b=$('#mt-badge');b.className='badge '+(m.connected&&m.on?'uploaded':m.connected?'queued':'outline');b.textContent=m.connected?(m.on?'On':'Off'):'Not connected';
   const perms=(m.permissions||[]).join(', ');
   const how=`<details class="sm" style="margin:10px 0" ${m.connected?'':'open'}><summary style="cursor:pointer;font-weight:500">How to connect — what to make on developers.facebook.com</summary><ol class="mut" style="margin:8px 0 0;padding-left:18px;line-height:1.8">
@@ -1380,7 +1410,7 @@ async function loadMeta(){const m=await api('/api/meta');const b=$('#mt-badge');
   const warn=(m.error?`<div class="alert bad" style="margin-bottom:8px"><span>${esc(m.error)}</span></div>`:'')+(m.public_link===false?'<div class="mut sm" style="margin-bottom:8px">Instagram fetches each video from this server, so the server needs a public https address (BASE_URL).</div>':'');
   $('#mt-box').innerHTML=warn+(m.connected?`<div>Facebook Page: <b>${esc(m.page||'')}</b>${m.instagram?` · Instagram: <b>@${esc(m.instagram)}</b>`:' · <span class="mut">no Instagram linked to this Page</span>'}${m.long_lived?'':' · <span class="mut">short login — save the app below and connect again so it keeps working</span>'}</div>
     ${(m.pages||[]).length>1?`<label class="f" style="margin-top:8px;max-width:420px">Post to this Page<select id="mt-page">${m.pages.map(p=>`<option value="${esc(p.id)}" ${p.id===m.page_id?'selected':''}>${esc(p.name||p.id)}${p.instagram?' + @'+esc(p.instagram):''}</option>`).join('')}</select></label>`:''}
-    <div class="row sm" style="margin-top:8px;gap:14px;flex-wrap:wrap"><label class="row" style="gap:6px"><input type="checkbox" id="mt-ig" ${m.instagram_on&&m.instagram?'checked':''} ${m.instagram?'':'disabled'}>Instagram Reels</label><label class="row" style="gap:6px"><input type="checkbox" id="mt-fb" ${m.facebook_on?'checked':''}>Facebook Page</label>${m.pending?`<span class="mut">${m.pending} Reel${m.pending===1?'':'s'} being processed by Instagram</span>`:''}</div>
+    <div class="row sm" style="margin-top:8px;gap:14px;flex-wrap:wrap"><label class="row" style="gap:6px"><input type="checkbox" id="mt-ig" ${m.instagram_on&&m.instagram?'checked':''} ${m.instagram?'':'disabled'}>Instagram Reels</label><label class="row" style="gap:6px"><input type="checkbox" id="mt-fb" ${m.facebook_on?'checked':''}>Facebook Page</label><label class="row" style="gap:6px" title="Shorts that were on YouTube before Instagram was connected: 4 a day, the most watched first"><input type="checkbox" id="mt-bf" ${m.backfill?'checked':''}>Also my older Shorts (4 a day)</label>${m.pending?`<span class="mut">${m.pending} Reel${m.pending===1?'':'s'} being processed by Instagram</span>`:''}</div>
     <div class="row" style="margin-top:8px"><button class="btn outline sm" id="mt-tog">${m.on?'Turn off':'Turn on'}</button><button class="btn ghost sm" id="mt-del">Disconnect</button></div>${how}${app}
     <div class="row"><input id="mt-token" class="grow" type="password" autocomplete="off" placeholder="New access token (only to connect again)"><button class="btn outline sm" id="mt-save">Connect again</button></div>`
     :how+app+`<div class="row"><input id="mt-token" class="grow" type="password" autocomplete="off" placeholder="Access token from Graph API Explorer"><button class="btn" id="mt-save">Connect</button></div>`);
@@ -1388,6 +1418,7 @@ async function loadMeta(){const m=await api('/api/meta');const b=$('#mt-badge');
   $('#mt-appsave').onclick=()=>once(async()=>{await api('/api/meta/app','POST',{app_id:$('#mt-appid').value.trim(),app_secret:$('#mt-appsec').value.trim()});toast('Meta app saved. Now connect with a new token so the login keeps working.');loadMeta()},$('#mt-appsave'));
   if($('#mt-page'))$('#mt-page').onchange=()=>once(async()=>{const r=await api('/api/meta/page','POST',{page_id:$('#mt-page').value});toast('Posting to '+(r.page||'')+(r.instagram?' + @'+r.instagram:''));loadMeta()});
   if($('#mt-ig'))$('#mt-ig').onchange=()=>once(async()=>{await api('/api/meta/targets','POST',{instagram:$('#mt-ig').checked});loadMeta()});
+  if($('#mt-bf'))$('#mt-bf').onchange=()=>once(async()=>{await api('/api/meta/backfill','POST',{on:$('#mt-bf').checked});loadMeta()});
   if($('#mt-fb'))$('#mt-fb').onchange=()=>once(async()=>{await api('/api/meta/targets','POST',{facebook:$('#mt-fb').checked});loadMeta()});
   if($('#mt-tog'))$('#mt-tog').onclick=()=>once(async()=>{await api('/api/meta/toggle','POST');loadMeta()},$('#mt-tog'));
   if($('#mt-del'))$('#mt-del').onclick=()=>once(async()=>{if(confirm('Disconnect Instagram/Facebook?')){await api('/api/meta','DELETE');loadMeta()}});

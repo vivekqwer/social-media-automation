@@ -148,8 +148,8 @@ def worker(args):
     for n in range(f0, f1):
         ff.stdin.write(composite(r.frame(n), cap, y0, n / film.fps).tobytes())
         if (n - f0) % 15 == 14:
-            prog.write_text(str(n - f0 + 1))
-    prog.write_text(str(f1 - f0))
+            prog.write_text(str(n - f0 + 1), encoding="utf-8")
+    prog.write_text(str(f1 - f0), encoding="utf-8")
     ff.stdin.close()
     if ff.wait() != 0:
         raise RuntimeError(f"ffmpeg failed for chunk {out}")

@@ -753,9 +753,9 @@ def _files(clip) -> tuple:
 
 def _any_on() -> bool:
     """The re-make job runs while the sticker or the strong first second (app/hookopen.py) is on for this account."""
-    from . import acl, hookopen
+    from . import acl, hookopen, music
 
-    return bool(acl.feature("clips.subscribe_anim") and settings()["on"]) or hookopen.on()
+    return bool(acl.feature("clips.subscribe_anim") and settings()["on"]) or hookopen.on() or music.on()
 
 
 def _needs(clip, cfg: dict, rcfg: dict | None = None) -> bool:
@@ -771,7 +771,17 @@ def _needs(clip, cfg: dict, rcfg: dict | None = None) -> bool:
     from .render import needs_cut
 
     # ... or a Short still made with the old fade from / to black (render.CUT_VERSION): whatever the two switches say
-    return hookopen.needs(clip) or needs_cut(clip)
+    return hookopen.needs(clip) or needs_cut(clip) or _needs_music(clip)
+
+
+def _needs_music(clip) -> bool:
+    """The background music (app/music.py) it would get now is not what its video has: only a full render does that."""
+    try:
+        from . import music
+
+        return music.needs(clip)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _needs_sticker(clip, cfg: dict, rcfg: dict | None = None) -> bool:
@@ -875,6 +885,12 @@ def restart() -> dict:
         s.execute(update(Clip).where(Clip.cut_v == -1, Clip.status.in_(WAITING), Clip.youtube_id.is_(None))
                   .values(cut_v=None))  # ... and the hard cuts of a Short (render.CUT_VERSION)
         s.commit()
+    try:  # the background music (app/music.py) is tried again too
+        from .music import clear_tries
+
+        clear_tries()
+    except Exception:  # noqa: BLE001
+        pass
     _rmod(lambda st: st.update(stopped=None, row=0))
     _start_next()
     return status()
@@ -948,7 +964,7 @@ def _needs_full(c) -> bool:
     from .render import needs_cut
 
     d, body, out = _files(c)
-    return (body is None and (out is None or hookopen.needs(c))) or needs_cut(c)
+    return (body is None and (out is None or hookopen.needs(c))) or needs_cut(c) or _needs_music(c)
 
 
 def _upload_near(s, cid: int, did, publish_at, status: str, now) -> bool:
@@ -1223,6 +1239,7 @@ def _remake(cid: int) -> str:
 
         hook = hookopen.needs(c)  # the strong first second is missing too (or only that); asked while still waiting
         cut = needs_cut(c)  # a Short with the old fade from / to black inside body.mp4: only a full render removes it
+        mus = _needs_music(c)  # the background music changes: the sound is made again from the source (full render)
         was, aq, out_path = c.status, c.autoqueue, c.output_path
         _rmod(lambda st: st["active"].__setitem__(str(cid), {"was": was, "aq": aq, "out": out_path}))
         res = s.execute(update(Clip).where(Clip.id == cid, Clip.status == was, Clip.youtube_id.is_(None))
@@ -1235,18 +1252,25 @@ def _remake(cid: int) -> str:
         d, body, out = _files(c)
         result = "fail"
         try:
-            if body is not None and not cut:  # the clean video is here: rebuild the finished one (opening + cover + sticker)
+            if body is not None and not cut and not mus:  # the clean video is here: rebuild the finished one (opening + cover + sticker)
                 from .render import apply_short_cover
 
                 apply_short_cover(c)
                 result = "fail" if c.sub_anim_v == -1 or (hook and c.hook_v == -1) else "ok"
-            elif out is not None and not hook and not cut and c.sub_anim_v in (None, 0):  # only the finished video, no sticker yet
+            elif out is not None and not hook and not cut and not mus and c.sub_anim_v in (None, 0):  # only the finished video, no sticker yet
                 p = plan_for(c, out)
                 if p is None:
                     c.sub_anim_v, result = 0, "ok"
                 elif burn(out.parent, out.name, p, out.name):
                     c.sub_anim_v, result = VERSION, "ok"
-            elif out is None or hook or cut:  # no clean video on the server: the normal render (a missing source -> helper PC)
+            elif out is None or hook or cut or mus:  # no clean video on the server: the normal render (a missing source -> helper PC)
+                if mus:
+                    try:
+                        from .music import count_try
+
+                        count_try(cid)  # never tried for ever (a source that is gone)
+                    except Exception:  # noqa: BLE001
+                        pass
                 s.execute(update(Clip).where(Clip.id == cid).values(status="draft"))
                 s.commit()
                 old = str(out) if out is not None else None  # the finished video it has now: given back if this fails

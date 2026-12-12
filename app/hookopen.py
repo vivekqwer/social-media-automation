@@ -422,8 +422,15 @@ def build(clip, project, body: Path) -> dict:
                  getattr(clip, "credit_on", None), getattr(project, "channel", None), getattr(clip, "destination_id", None),
                  getattr(clip, "fit", None), getattr(clip, "reframe", None), sorted(getattr(clip, "effects", None) or [])]
     vol = max(0.0, min(3.0, float(getattr(clip, "orig_volume", None) if getattr(clip, "orig_volume", None) is not None else 1.0)))
+    mpath = None
+    try:  # the clip's background track (app/music.py): the teaser plays its first seconds, the body goes on from there
+        from .music import path_of
+
+        mpath = path_of(getattr(clip, "music", None))
+    except Exception:  # noqa: BLE001
+        mpath = None
     base_key = [VERSION, sig, raw, round(lead, 2), round(_dur(clip), 2), length, W, H, round(fps, 3), ws, cover, banner_in,
-                round(vol, 2)]
+                round(vol, 2)] + ([getattr(clip, "music", None)] if mpath else [])
     meta_p, out = workdir / "hook.json", workdir / "hook.mp4"
     try:
         old = json.loads(meta_p.read_text(encoding="utf-8"))
@@ -452,6 +459,10 @@ def build(clip, project, body: Path) -> dict:
         if banner:
             banner["idx"] = 1
             cmd += ["-loop", "1", "-i", banner["path"]]
+        mus = None
+        if mpath:
+            mus = (2 if banner else 1, 0.0, False)
+            cmd += ["-stream_loop", "-1", "-i", str(mpath)]
         look = SimpleNamespace(aspect=clip.aspect, fit=getattr(clip, "fit", None), reframe=getattr(clip, "reframe", None),
                                effects=[e for e in (getattr(clip, "effects", None) or []) if e == "bw"], overlays=[],
                                caption_style={}, captions=[], orig_volume=vol, voice_offset=0, voice_fit=None)
@@ -459,7 +470,7 @@ def build(clip, project, body: Path) -> dict:
             and getattr(project, "channel", None) else ""
         subj = _subject(clip, src, project, layout(clip, W, H, size)) if project is not None else None
         fc = build_filter(look, W, H, length, workdir, False, has_audio, credit, subj, size, 0.0, banner, None,
-                          ass_name="hook.ass", extra_ass=events, punch=punch)
+                          ass_name="hook.ass", extra_ass=events, punch=punch, music=mus)
         if not fc.endswith("[a0]anull[a]") or "[v];" not in fc:
             raise RuntimeError("unexpected filter layout")
         fc = fc[: -len("[a0]anull[a]")] + f"[a0]{fade}[a]"
@@ -467,9 +478,16 @@ def build(clip, project, body: Path) -> dict:
     else:  # body.mp4: band, credit (and captions) are already in the picture
         build_ass([], {}, W, H, workdir / "hook.ass", extra=events)
         same = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
-        fc = (f"[0:v]setsar=1,{punch},ass=hook.ass:fontsdir='{_esc(FONTS_DIR)}',{flash}[v];"
-              + (f"[0:a]volume=1,{same},apad,{fade}[a]" if has_audio else
-                 f"anullsrc=r=44100:cl=stereo,atrim=duration={length:.2f}[a]"))
+        if mpath:
+            from .music import chain as music_chain
+
+            cmd += ["-stream_loop", "-1", "-i", str(mpath)]
+            audio = music_chain(1, 0.0, length, False) + f",{fade}[a]"
+        elif has_audio:
+            audio = f"[0:a]volume=1,{same},apad,{fade}[a]"
+        else:
+            audio = f"anullsrc=r=44100:cl=stereo,atrim=duration={length:.2f}[a]"
+        fc = f"[0:v]setsar=1,{punch},ass=hook.ass:fontsdir='{_esc(FONTS_DIR)}',{flash}[v];" + audio
     cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
             "-pix_fmt", "yuv420p", "-r", f"{fps:.3f}", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2",
             "-t", f"{length:.2f}", "hook.tmp.mp4"]
