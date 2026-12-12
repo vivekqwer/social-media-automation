@@ -9,8 +9,8 @@ import re
 from .db import get_setting, set_setting
 
 KEY = "social_links"
-PLATFORMS = ("youtube", "instagram", "instagram2", "facebook", "threads")
-NAMES = {"youtube": "YouTube", "instagram": "Instagram", "instagram2": "Instagram", "facebook": "Facebook", "threads": "Threads"}
+PLATFORMS = ("youtube", "instagram", "instagram2", "facebook", "threads", "pinterest")
+NAMES = {"youtube": "YouTube", "instagram": "Instagram", "instagram2": "Instagram", "facebook": "Facebook", "threads": "Threads", "pinterest": "Pinterest"}
 LABELS = {**NAMES, "instagram2": "Instagram (second account)"}  # the dashboard's field names
 OWNER_DEFAULT = {
     "youtube": "https://www.youtube.com/@Foodfallen",
@@ -18,9 +18,10 @@ OWNER_DEFAULT = {
     "instagram2": "https://www.instagram.com/rajis_tudio",
     "facebook": "https://www.facebook.com/foodfallen",
     "threads": "https://www.threads.com/@rajif_ood",
+    "pinterest": "https://www.pinterest.com/funnygunction",
 }
 HEAD = "Follow us everywhere:"
-BLOCK_RE = re.compile(r"\n*" + re.escape(HEAD) + r"\n(?:(?:YouTube|Instagram|Facebook|Threads): \S+\n?)+")
+BLOCK_RE = re.compile(r"\n*" + re.escape(HEAD) + r"\n(?:(?:YouTube|Instagram|Facebook|Threads|Pinterest): \S+\n?)+")
 DESC_MAX = 4900
 URL_RE = re.compile(r"^https?://[^\s<>\"']{4,200}$")
 

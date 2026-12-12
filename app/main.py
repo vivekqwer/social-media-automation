@@ -3444,6 +3444,7 @@ class SocialsIn(BaseModel):
     instagram2: str = ""
     facebook: str = ""
     threads: str = ""
+    pinterest: str = ""
 
 
 @app.get("/api/socials")
