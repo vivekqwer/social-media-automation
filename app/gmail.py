@@ -86,6 +86,10 @@ def _sent_today() -> int:
     return int(get_setting("gmail_sent:" + utcnow().strftime("%Y-%m-%d")) or 0)
 
 
+class DailyLimit(ValueError):
+    """Today's permission mails are used up: nothing was sent (the dashboard queues it for tomorrow)."""
+
+
 class SignInError(ValueError):
     """Gmail refused the sign-in (not connected, expired or revoked): nothing was sent."""
 
@@ -141,7 +145,7 @@ def send(to: str, body: str, subject: str | None = None, kind: str = "permission
     svc = _signed_in()  # an expired sign-in is "not sent", and takes no place of the day
     key = _reserve()
     if not key:
-        raise ValueError(f"Already {MAX_PER_DAY} permission mails today — the rest go tomorrow (more would look like spam).")
+        raise DailyLimit(f"Already {MAX_PER_DAY} permission mails today — the rest go tomorrow (more would look like spam).")
     try:
         return _deliver(to, body, subject, svc)
     except ValueError:

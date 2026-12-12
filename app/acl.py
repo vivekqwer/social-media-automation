@@ -437,6 +437,7 @@ ROUTES = [
     ("GET", "/auth/gmail", inside("gmail.connect"), None),
     ("DELETE", "/api/gmail", "gmail.connect", "Disconnected Gmail"),
     ("POST", "/api/permissions/{cid}/send", "gmail.send", "Sent a permission mail"),
+    ("POST", "/api/permissions/{cid}/send-later/cancel", "gmail.send", "Took back a queued permission mail"),
     ("POST", "/api/viral/send", "gmail.send", "Sent the ready permission mails"),
     ("POST", "/api/permissions/refresh", "permissions.manage", None),
     ("GET", "/api/permissions/discovery", "creators.discover", None),  # niche discovery: found / mailed / yes / sources

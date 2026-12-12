@@ -504,6 +504,8 @@ def email_round():
         except Exception as e:  # noqa: BLE001
             log.warning("email round: %s", str(e)[:150])
             _note("Permission inbox: looking for creators' e-mails", e)
+    if later_send_due():
+        return  # one mail a round: the owner's own queued ones first
     auto_send_due()
 
 
@@ -629,6 +631,74 @@ def auto_block(c: dict, d: dict | None = None) -> str | None:
     if strikes.is_blocked(c.get("channel_id")) or strikes.is_blocked(c.get("url")):
         return "on the never-use list after a strike"
     return None
+
+
+def queue_later(cid: str) -> dict:
+    """The owner pressed Send after today's mails were used up: it goes out by itself on a later day (first free place,
+    still at most gmail.MAX_PER_DAY a day and SPREAD apart). Shown on the card; Cancel takes it back."""
+    def mark(c):
+        c.pop("sending", None)
+        c["send_later"] = _now_iso()
+    c = _update(cid, mark)
+    if c is None:
+        raise KeyError(cid)
+    return c
+
+
+def cancel_later(cid: str) -> dict:
+    c = _update(cid, lambda c: c.pop("send_later", None))
+    if c is None:
+        raise KeyError(cid)
+    return c
+
+
+def later_send_due() -> str | None:
+    """Send at most ONE mail the owner queued with Send (send_later), oldest first. It needs no automatic-sending
+    switch (the owner chose it), but keeps the day's limit, the 2-hour spread, a pause, the Gmail sign-in and the
+    never-use list. Returns the channel id that was mailed, or None."""
+    from . import acl, gmail, strikes
+
+    tid = tenant.current()
+    with _locks_guard:
+        lk = _auto_locks.setdefault(tid, threading.Lock())
+    if not lk.acquire(blocking=False):
+        return None
+    try:
+        d = _load()
+        todo = sorted((c for c in d.values() if c.get("send_later")), key=lambda c: c["send_later"])
+        if not todo or paused() or not acl.allowed("gmail.send") or not acl.allowed("permissions.manage") \
+                or not gmail.connected_email() or gmail._sent_today() >= gmail.MAX_PER_DAY:
+            return None
+        last = _ts(get_setting(LAST_KEY))
+        if last and utcnow() - last < SPREAD:
+            return None
+        for c in todo:
+            cid = c["channel_id"]
+            if c.get("mailed") or c.get("thread_id") or c.get("status") not in ("new", "asked") \
+                    or strikes.is_blocked(cid) or strikes.is_blocked(c.get("url")):
+                _update(cid, lambda x: x.pop("send_later", None))  # answered, sent another way, or never-use now
+                continue
+            before = get_setting(LAST_KEY) or ""
+            set_setting(LAST_KEY, _now_iso())
+            try:
+                send_mail(cid, by="later")
+                return cid
+            except gmail.SignInError:
+                set_setting(LAST_KEY, before)
+                return None
+            except gmail.DailyLimit:
+                set_setting(LAST_KEY, before)
+                return None
+            except (ValueError, KeyError) as e:
+                set_setting(LAST_KEY, before)
+                _update(cid, lambda x: x.pop("send_later", None))  # cannot go (no address...): shown on the card
+                log.info("queued permission mail to %s not sent: %s", c.get("name"), str(e)[:150])
+            except Exception as e:  # noqa: BLE001
+                _note("Sending a queued permission mail", e)
+                return None
+        return None
+    finally:
+        lk.release()
 
 
 def auto_send_due() -> str | None:
@@ -838,12 +908,14 @@ def send_mail(cid: str, by: str = "hand") -> dict:
     def done(c):
         c.pop("sending", None)
         c.pop("send_unsure", None)
+        c.pop("send_later", None)
         c.update(status="asked", asked_at=_now_iso(), thread_id=res["thread_id"], mailed=True, sent_by=by)
     c = _update(cid, done)
     _log_mail(c, by)
     if by != "dashboard" or tenant.current() == tenant.OWNER:  # a customer's dashboard press is logged by the server
         _activity("gmail.send", f"Sent a permission mail to {c.get('name')} ({c.get('email')})"
-                  + (" by itself" if by == "auto" else ""), "system" if by == "auto" else "user")
+                  + (" by itself" if by == "auto" else " (queued earlier)" if by == "later" else ""),
+                  "system" if by in ("auto", "later") else "user")
     return c
 
 

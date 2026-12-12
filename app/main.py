@@ -53,6 +53,7 @@ PUBLIC_PATHS = {
     "/api/pay/razorpay/webhook",  # Razorpay's own call: checked with the webhook secret inside the route
     "/helper/phone.py", "/helper/setup.sh",  # the Android phone helper, fetched with curl (public files of this repository)
     "/helper/install.ps1",  # the Windows helper's one-time setup (a public file; the key is given to it on the command line)
+    "/favicon.ico", "/logo-64.png", "/logo-192.png", "/logo-512.png", "/apple-touch-icon.png",  # the logo on the public pages
 }
 ENROL_PATHS = {"/api/worker/register", "/api/worker/package"}  # a helper without a token yet: key or helper code
 SERVER_VERSION = os.getenv("RAILWAY_GIT_COMMIT_SHA") or ""  # the helper PC updates itself to match
@@ -3743,14 +3744,28 @@ def perm_confirm_email(cid: str):
 def perm_send(cid: str):
     from . import permissions
 
+    from . import gmail
+
     try:
         return permissions.send_mail(cid, by="dashboard")
+    except gmail.DailyLimit:  # not an error: it goes out by itself on the next day with room
+        return {**permissions.queue_later(cid), "queued": True}
     except ValueError as e:
         raise HTTPException(400, str(e))
     except KeyError:
         raise HTTPException(404, "Not in the list")
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, f"Gmail could not send it: {str(e)[:150]}")
+
+
+@app.post("/api/permissions/{cid}/send-later/cancel")
+def perm_send_later_cancel(cid: str):
+    from . import permissions
+
+    try:
+        return permissions.cancel_later(cid)
+    except KeyError:
+        raise HTTPException(404, "Not in the list")
 
 
 @app.post("/api/permissions/{cid}/grant-reply")
