@@ -54,8 +54,10 @@ PUBLIC_PATHS = {
     "/helper/phone.py", "/helper/setup.sh",  # the Android phone helper, fetched with curl (public files of this repository)
     "/helper/install.ps1",  # the Windows helper's one-time setup (a public file; the key is given to it on the command line)
     "/favicon.ico", "/logo-64.png", "/logo-192.png", "/logo-512.png", "/apple-touch-icon.png",
+    "/videos", "/sitemap.xml", "/robots.txt",  # public video pages (app/showcase.py); /videos/<id> is let through below
     "/media/explainer.mp4", "/media/explainer-poster.jpg", *(f"/media/shot-{i}.jpg" for i in range(1, 8)),  # the home page video + screens (and the logo files above)
 }
+SHOWCASE_RE = re.compile(r"^/videos/[A-Za-z0-9_-]{6,20}$")  # one public video page (app/showcase.py)
 ENROL_PATHS = {"/api/worker/register", "/api/worker/package"}  # a helper without a token yet: key or helper code
 SERVER_VERSION = os.getenv("RAILWAY_GIT_COMMIT_SHA") or ""  # the helper PC updates itself to match
 _STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -224,7 +226,7 @@ async def auth_gate(request: Request, call_next):
             return JSONResponse({"detail": "The file is larger than 100 MB. A backup of Raji Studio is normally a few MB."}, status_code=413)
     elif size > 50 * 1024 * 1024:  # the largest other dashboard upload is a 25 MB voice file
         return JSONResponse({"detail": "File too large"}, status_code=413)
-    if path in PUBLIC_PATHS:
+    if path in PUBLIC_PATHS or (request.method in ("GET", "HEAD") and SHOWCASE_RE.match(path)):
         who = auth.request_identity(request)
         if who:  # e.g. Google sends a signed-in person back to /auth/callback: it must run in THEIR copy
             request.state.who = who
@@ -1049,6 +1051,40 @@ def admin_delete_data(aid: int, body: DeleteDataIn):
 
 def _home_page():
     return FileResponse(_STATIC / "home.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/videos")
+def page_videos(page: int = Query(1, ge=1, le=50)):
+    """Public list of the owner's public Shorts (app/showcase.py)."""
+    from . import showcase
+
+    if not showcase.on():
+        raise HTTPException(404, "Not found")
+    return Response(showcase.list_page(page), media_type="text/html", headers={"Cache-Control": "public, max-age=600"})
+
+
+@app.get("/videos/{vid}")
+def page_video(vid: str):
+    from . import showcase
+
+    out = showcase.video_page(vid) if showcase.on() else None
+    if not out:
+        raise HTTPException(404, "Not found")
+    return Response(out, media_type="text/html", headers={"Cache-Control": "public, max-age=600"})
+
+
+@app.get("/sitemap.xml")
+def sitemap_xml():
+    from . import showcase
+
+    return Response(showcase.sitemap(), media_type="application/xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.get("/robots.txt")
+def robots_txt():
+    from . import showcase
+
+    return PlainTextResponse(showcase.robots(), headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.get("/welcome")

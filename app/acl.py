@@ -180,6 +180,10 @@ ROUTES = [
     ("GET", "/about", ANYONE, None),
     ("GET", "/welcome", ANYONE, None),  # the public home page (visitors who are not signed in also get it at /)
     ("GET", "/api/public/plans", ANYONE, None),  # read-only: plan names and prices for the home page, nothing else
+    ("GET", "/videos", ANYONE, None),  # public video pages of the owner's public Shorts (app/showcase.py)
+    ("GET", "/videos/{vid}", ANYONE, None),
+    ("GET", "/sitemap.xml", ANYONE, None),
+    ("GET", "/robots.txt", ANYONE, None),
     ("GET", "/healthz", ANYONE, None),
     ("GET", "/helper/phone.py", ANYONE, None),  # the Android phone helper: a public file of the repository, no secrets
     ("GET", "/helper/setup.sh", ANYONE, None),
