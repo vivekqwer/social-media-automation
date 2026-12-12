@@ -53,7 +53,8 @@ PUBLIC_PATHS = {
     "/api/pay/razorpay/webhook",  # Razorpay's own call: checked with the webhook secret inside the route
     "/helper/phone.py", "/helper/setup.sh",  # the Android phone helper, fetched with curl (public files of this repository)
     "/helper/install.ps1",  # the Windows helper's one-time setup (a public file; the key is given to it on the command line)
-    "/favicon.ico", "/logo-64.png", "/logo-192.png", "/logo-512.png", "/apple-touch-icon.png",  # the logo on the public pages
+    "/favicon.ico", "/logo-64.png", "/logo-192.png", "/logo-512.png", "/apple-touch-icon.png",
+    "/media/explainer.mp4", "/media/explainer-poster.jpg", *(f"/media/shot-{i}.jpg" for i in range(1, 8)),  # the home page video + screens (and the logo files above)
 }
 ENROL_PATHS = {"/api/worker/register", "/api/worker/package"}  # a helper without a token yet: key or helper code
 SERVER_VERSION = os.getenv("RAILWAY_GIT_COMMIT_SHA") or ""  # the helper PC updates itself to match
