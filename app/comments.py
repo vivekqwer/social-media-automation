@@ -47,9 +47,10 @@ PRESETS = [
     ("sub", "Subscribe to {channel} for more like this 🔔"),
     ("hinglish", "Aapko kaunsa sabse accha laga? Comment mein batao 👇"),
     ("hi", "आपको कौन सा सबसे अच्छा लगा? कमेंट में बताइए 👇"),
+    ("links", "Aapko kaunsa sabse accha laga? Comment mein batao 👇\n\nHum yahan bhi hain:\n{links}"),
 ]
 DEFAULT = "ask"
-PLACEHOLDERS = ["{title}", "{channel}", "{hashtags}"]
+PLACEHOLDERS = ["{title}", "{channel}", "{hashtags}", "{links}"]  # {links}: the other accounts (Social links)
 PIN_HOW = "Open the video → comments → tap ⋮ next to your comment → Pin."
 # YouTube's reasons that will not go away by trying again -> what the owner reads
 PERMANENT = {
@@ -90,7 +91,7 @@ def settings() -> dict:
     return {"on": raw.get("on") is not False, "preset": preset, "custom": custom,
             "text": custom if preset == "custom" else names[preset],
             "presets": [{"key": k, "text": v} for k, v in PRESETS], "max": MAX_LEN, "placeholders": PLACEHOLDERS,
-            "pin_how": PIN_HOW}
+            "pin_how": PIN_HOW, "links": links_text()}
 
 
 def save(on: bool, preset: str, custom: str) -> dict:
@@ -115,8 +116,21 @@ def hashtags(clip, n: int = 3) -> str:
     return " ".join(out[:n])
 
 
-def fill(template: str, title: str = "", channel: str = "", tags: str = "") -> str:
-    t = str(template or "").replace("{title}", str(title or "").strip()).replace("{channel}", str(channel or "").strip()) \
+def links_text() -> str:
+    """The account's other accounts, one 'Instagram: instagram.com/x' line each (My channels -> Social links)."""
+    try:
+        from . import socials
+
+        return "\n".join(socials.lines("youtube", short=True))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def fill(template: str, title: str = "", channel: str = "", tags: str = "", links: str | None = None) -> str:
+    t = str(template or "")
+    if "{links}" in t:
+        t = t.replace("{links}", links_text() if links is None else links)
+    t = t.replace("{title}", str(title or "").strip()).replace("{channel}", str(channel or "").strip()) \
         .replace("{hashtags}", str(tags or "").strip())
     return _MULTI_NL.sub("\n\n", "\n".join(_SPACES.sub(" ", x).rstrip() for x in t.split("\n"))).strip()[:1000]
 

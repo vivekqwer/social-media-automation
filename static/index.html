@@ -465,7 +465,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
               <div class="cb"><label class="row" style="gap:10px;font-weight:500"><span class="switch"><input type="checkbox" id="fc-on" checked><i></i></span>Post a first comment on my new videos</label>
                 <span class="mut sm" style="display:block;margin-top:4px">Off: nothing is posted, not even for single clips. Comments that were still waiting are held and go out if you switch it on again within 14 days; videos uploaded while it is off get none.</span>
                 <div class="row" style="margin-top:10px;align-items:flex-end"><label class="f grow">Comment<select id="fc-preset"></select></label><button class="btn" id="fc-save">Save</button></div>
-                <label class="f hide" id="fc-custom-wrap" style="margin-top:8px">Your own comment (up to 500 characters, emoji are fine). These words are filled in for each video: {title} {channel} {hashtags}<textarea id="fc-custom" maxlength="500" style="min-height:70px" placeholder="Which one would you try first? 👇"></textarea></label>
+                <label class="f hide" id="fc-custom-wrap" style="margin-top:8px">Your own comment (up to 500 characters, emoji are fine). These words are filled in for each video: {title} {channel} {hashtags} {links} (your other accounts from Social links)<textarea id="fc-custom" maxlength="500" style="min-height:70px" placeholder="Which one would you try first? 👇"></textarea></label>
                 <div class="mut sm" style="margin-top:8px">Preview: <span id="fc-prev" style="color:var(--fg);white-space:pre-wrap"></span></div>
                 <div class="sm" id="fc-chs" style="margin-top:8px"></div>
                 <span class="mut sm" style="display:block;margin-top:8px">One clip can be different: open the clip → Details. Each comment uses 50 of YouTube's daily units; uploads always go first, comments wait when the units are needed.</span></div></div>
@@ -584,7 +584,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
       <label class="f"><span>Tags <span class="mut sm" id="e-mgn" style="font-weight:400"></span></span><input id="e-mg" placeholder="comma separated"></label>
       <div class="kwbox" id="e-fc-box"><div style="font-size:13px;font-weight:500">First comment</div>
         <label class="row sm" style="gap:8px"><span class="switch"><input type="checkbox" id="e-fc-on" checked><i></i></span>Post a first comment under this video</label>
-        <textarea id="e-fc-text" maxlength="500" style="min-height:60px" placeholder="Empty = the comment chosen in My channels. You can use {title} {channel} {hashtags}"></textarea>
+        <textarea id="e-fc-text" maxlength="500" style="min-height:60px" placeholder="Empty = the comment chosen in My channels. You can use {title} {channel} {hashtags} {links}"></textarea>
         <div class="mut sm" id="e-fc-note"></div>
         <div class="row"><button class="btn outline sm" id="e-fc-save">Save comment</button></div></div>
     </div>
@@ -1523,7 +1523,7 @@ $('#rm-preset').onchange=rmShow;
 let FC=null;
 // exactly what the server posts: comments.clean() on the words, then comments.fill()
 const fcClean=t=>String(t||'').replace(/\r\n?/g,'\n').replace(/[\u0000-\u0009\u000b-\u001f]/g,'').replace(/\n{3,}/g,'\n\n').trim().slice(0,500).trim();
-const fcFill=(t,title,ch,tags)=>fcClean(t).split('{title}').join(title.trim()).split('{channel}').join(ch.trim()).split('{hashtags}').join(tags.trim())
+const fcFill=(t,title,ch,tags)=>fcClean(t).split('{title}').join(title.trim()).split('{channel}').join(ch.trim()).split('{hashtags}').join(tags.trim()).split('{links}').join((FC&&FC.links)||'')
   .split('\n').map(x=>x.replace(/[ \t]{2,}/g,' ').trimEnd()).join('\n').replace(/\n{3,}/g,'\n\n').trim().slice(0,1000);
 const fcMsg=on=>on?'Saved — videos uploaded from now on get this comment':'Saved — no comments are posted while this is off';
 function fcBadge(on){const b=$('#fc-badge');b.className='badge '+(on?'uploaded':'outline');b.textContent=on?'On':'Off'}
