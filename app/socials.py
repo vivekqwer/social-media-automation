@@ -9,11 +9,13 @@ import re
 from .db import get_setting, set_setting
 
 KEY = "social_links"
-PLATFORMS = ("youtube", "instagram", "facebook", "threads")
-NAMES = {"youtube": "YouTube", "instagram": "Instagram", "facebook": "Facebook", "threads": "Threads"}
+PLATFORMS = ("youtube", "instagram", "instagram2", "facebook", "threads")
+NAMES = {"youtube": "YouTube", "instagram": "Instagram", "instagram2": "Instagram", "facebook": "Facebook", "threads": "Threads"}
+LABELS = {**NAMES, "instagram2": "Instagram (second account)"}  # the dashboard's field names
 OWNER_DEFAULT = {
     "youtube": "https://www.youtube.com/@Foodfallen",
     "instagram": "https://www.instagram.com/rajif_ood",
+    "instagram2": "https://www.instagram.com/rajis_tudio",
     "facebook": "https://www.facebook.com/foodfallen",
     "threads": "https://www.threads.com/@rajif_ood",
 }
@@ -48,7 +50,7 @@ def save(new: dict) -> dict:
         if u and not u.startswith("http"):
             u = "https://" + u
         if u and not URL_RE.match(u):
-            raise ValueError(f"{NAMES[k]}: that is not a web address")
+            raise ValueError(f"{LABELS[k]}: that is not a web address")
         out[k] = u
     set_setting(KEY, json.dumps(out))
     return out
@@ -62,6 +64,7 @@ def lines(skip: str, short: bool = False) -> list[str]:
     """'Name: link' for every other account that is filled in."""
     ls = links()
     return [f"{NAMES[k]}: {_short(ls[k]) if short else ls[k]}" for k in PLATFORMS if k != skip and ls.get(k)]
+    # a second Instagram account is named in Instagram captions too (it is another account, not this one)
 
 
 def block(skip: str) -> str:
@@ -100,7 +103,7 @@ def caption_line(skip: str) -> str:
 
 
 def status() -> dict:
-    out = {"links": links(), "platforms": [{"key": k, "name": NAMES[k]} for k in PLATFORMS]}
+    out = {"links": links(), "platforms": [{"key": k, "name": LABELS[k]} for k in PLATFORMS]}
     try:
         out["backfill"] = backfill_status()
     except Exception:  # noqa: BLE001

@@ -3395,6 +3395,7 @@ def music_set(body: MusicIn):
 class SocialsIn(BaseModel):
     youtube: str = ""
     instagram: str = ""
+    instagram2: str = ""
     facebook: str = ""
     threads: str = ""
 
