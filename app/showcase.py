@@ -152,3 +152,29 @@ def sitemap() -> str:
 def robots() -> str:
     return ("User-agent: *\nAllow: /welcome\nAllow: /about\nAllow: /videos\nAllow: /privacy\nAllow: /terms\n"
             "Disallow: /api/\nDisallow: /helper/\n" f"Sitemap: {BASE_URL}/sitemap.xml\n")
+
+
+def rss(limit: int = 50) -> str:
+    """RSS feed of the newest public Shorts (/feed.xml) for Pinterest's "auto-publish from RSS": Pinterest reads it about
+    once a day and makes a Pin of each new item — the Short's tall YouTube picture, its title, a few words of credit and a
+    link to the video's page here. No token or API access is needed; the owner connects the feed once in Pinterest."""
+    from email.utils import format_datetime
+    from datetime import timezone
+
+    items = []
+    for v in (videos(limit, 0) if on() else []):
+        full = one(v["id"]) or v
+        title = re.sub(r"\s*#\w+", "", v["title"]).strip() or v["title"]
+        credit = _credit(full.get("desc", "")).replace("\n", " · ")
+        desc = f"{title}. Indian street food Short — watch it on YouTube. {credit}".strip()[:480]
+        pub = f"<pubDate>{format_datetime(v['published'].replace(tzinfo=timezone.utc))}</pubDate>" if v["published"] else ""
+        img = f"https://i.ytimg.com/vi/{v['id']}/oar2.jpg"  # the Short's own 1080x1920 picture (tall, as Pinterest likes)
+        items.append(f"<item><title>{_e(title[:100])}</title><link>{BASE_URL}/videos/{v['id']}</link>"
+                     f'<guid isPermaLink="true">{BASE_URL}/videos/{v["id"]}</guid>{pub}'
+                     f"<description>{_e(desc)}</description>"
+                     f'<enclosure url="{img}" type="image/jpeg" length="0"/>'
+                     f'<media:content url="{img}" medium="image" type="image/jpeg" width="1080" height="1920"/></item>')
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>'
+            f"<title>Food Shorts — Raji Studio</title><link>{BASE_URL}/videos</link>"
+            "<description>Indian street food and recipe Shorts, credited to their creators.</description><language>en</language>"
+            + "".join(items) + "</channel></rss>\n")

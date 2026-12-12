@@ -54,7 +54,7 @@ PUBLIC_PATHS = {
     "/helper/phone.py", "/helper/setup.sh",  # the Android phone helper, fetched with curl (public files of this repository)
     "/helper/install.ps1",  # the Windows helper's one-time setup (a public file; the key is given to it on the command line)
     "/favicon.ico", "/logo-64.png", "/logo-192.png", "/logo-512.png", "/apple-touch-icon.png",
-    "/videos", "/sitemap.xml", "/robots.txt",  # public video pages (app/showcase.py); /videos/<id> is let through below
+    "/videos", "/sitemap.xml", "/robots.txt", "/feed.xml",  # public video pages (app/showcase.py); /videos/<id> is let through below
     "/googlec536e278b209334d.html",  # Google Search Console's ownership file for this site (keep it)
     "/media/explainer.mp4", "/media/explainer-poster.jpg", *(f"/media/shot-{i}.jpg" for i in range(1, 8)),  # the home page video + screens (and the logo files above)
 }
@@ -1079,6 +1079,14 @@ def sitemap_xml():
     from . import showcase
 
     return Response(showcase.sitemap(), media_type="application/xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.get("/feed.xml")
+def feed_xml():
+    """RSS of the newest public Shorts, for Pinterest's auto-publish (app/showcase.py)."""
+    from . import showcase
+
+    return Response(showcase.rss(), media_type="application/rss+xml", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.get("/robots.txt")

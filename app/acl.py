@@ -184,6 +184,7 @@ ROUTES = [
     ("GET", "/videos/{vid}", ANYONE, None),
     ("GET", "/sitemap.xml", ANYONE, None),
     ("GET", "/robots.txt", ANYONE, None),
+    ("GET", "/feed.xml", ANYONE, None),  # RSS of the public Shorts, for Pinterest's auto-publish
     ("GET", "/healthz", ANYONE, None),
     ("GET", "/helper/phone.py", ANYONE, None),  # the Android phone helper: a public file of the repository, no secrets
     ("GET", "/helper/setup.sh", ANYONE, None),
