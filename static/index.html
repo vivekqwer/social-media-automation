@@ -883,7 +883,7 @@ function renderMoney(){
   $('#mo-chans').innerHTML=MO.channels.length?MO.channels.map(c=>{
     const ready=c.eligible;
     const steps=`<div class="alert" style="margin-top:12px;display:block">${ico('check')} <b>Eligible: apply now.</b> The numbers are reached as far as the app can measure (YouTube Studio → Earn shows the exact ones).
-      <ol style="margin:8px 0 0 18px"><li>Open <a href="${esc(MO.studio_url)}" target="_blank" rel="noopener">YouTube Studio</a> → Earn → Apply (accept the terms, link AdSense).</li><li>YouTube reviews the channel — ${esc(r.review||'usually a few weeks')}.</li><li>Approved: ads and the other features switch on; earnings show here after <b>Connect earnings</b>.</li></ol>
+      <ol style="margin:8px 0 0 18px"><li>Open <a href="${esc(MO.studio_url)}" target="_blank" rel="noopener">YouTube Studio</a> → Earn → Apply (accept the terms, link AdSense).</li><li>${esc(r.review||'YouTube reviews the channel, usually a few weeks.')}</li><li>Approved: ads and the other features switch on; earnings show here after <b>Connect earnings</b>.</li></ol>
       <div class="sm" style="margin-top:6px">Reaching 100% does not start earning by itself, and YouTube can say no.</div></div>`;
     return `<div class="card" style="margin-bottom:16px"><div class="ch"><div><h3>${esc(c.name)}</h3><p>${c.analytics_at?'Analytics read '+when(c.analytics_at):'Analytics not read yet'} · Status: <b>${esc(MOST[c.status]||c.status)}</b>${c.status_at?' (since '+esc(c.status_at)+')':''}</p></div>
       <select data-most="${c.id}" style="width:auto">${MO.statuses.map(s=>`<option value="${s}"${s===c.status?' selected':''}>${esc(MOST[s])}</option>`).join('')}</select></div>
