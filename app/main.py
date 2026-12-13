@@ -97,6 +97,9 @@ app = FastAPI(title="Raji Studio", lifespan=lifespan, docs_url=None, redoc_url=N
 from .quality import router as _quality_router  # noqa: E402  the quality check's addresses (app/quality.py)
 
 app.router.routes.extend(_quality_router.routes)  # each one a plain route of the app (route lists see them)
+from .assistant import router as _assistant_router  # noqa: E402  Ask Claude, the AI assistant (app/assistant.py)
+
+app.router.routes.extend(_assistant_router.routes)
 
 
 @app.exception_handler(Exception)

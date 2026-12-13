@@ -124,6 +124,7 @@ PERMS = [
     ("affiliate.use", "extras", "Affiliate links", True),
     ("account.rename", "extras", "Rename their system", True),
     ("account.upgrade", "extras", "Ask for more channels", True),
+    ("assistant.use", "extras", "Ask Claude: AI assistant that answers from their own dashboard data (reads only, changes nothing)", True),
 ]
 LABEL = {k: label for k, _g, label, _d in PERMS}
 DEFAULT = {k: d for k, _g, _l, d in PERMS}
@@ -138,6 +139,7 @@ LIMITS = [
     ("clips_per_day", "Clips made per day", "New clips a day, by hand and by sources together."),
     ("uploads_per_day", "Uploads per day", "Videos sent to YouTube a day (never more than YouTube's own daily allowance)."),
     ("storage_mb", "Storage (MB)", "Size of their data folder. When it is full no new clips are made; nothing is deleted."),
+    ("ai_questions_per_day", "AI questions per day", "Questions to Ask Claude a day. Empty = 10 on a free trial, 50 otherwise."),
 ]
 LIMIT_KEYS = [k for k, _l, _h in LIMITS if k != "channels"]
 CONTROLS = {"uploads_paused": "All uploads paused", "sources_stopped": "All sources stopped"}
@@ -193,6 +195,14 @@ ROUTES = [
     ("POST", "/api/pay/razorpay/webhook", ANYONE, None),  # Razorpay's own call, proven by its signature (app/payments.py)
     # --- the account itself
     ("GET", "/api/me", SIGNED, None),
+    # --- Ask Claude (app/assistant.py): reads the account's own data only; the status says whether to show the button
+    ("GET", "/api/assistant/status", SIGNED, None),
+    ("POST", "/api/assistant/query", "assistant.use", None),
+    ("GET", "/api/assistant/conversations", "assistant.use", None),
+    ("GET", "/api/assistant/conversations/{cid}", "assistant.use", None),
+    ("PATCH", "/api/assistant/conversations/{cid}", "assistant.use", None),
+    ("DELETE", "/api/assistant/conversations/{cid}", "assistant.use", None),
+    ("POST", "/api/assistant/messages/{mid}/feedback", "assistant.use", None),
     ("POST", "/api/change-password", SIGNED, "Changed the password"),
     ("POST", "/api/account/upgrade", "account.upgrade", "Asked for more channels"),
     ("POST", "/api/account/brand", "account.rename", "Renamed the system"),
@@ -225,6 +235,8 @@ ROUTES = [
     ("GET", "/api/admin/acl", SUPER, None),
     ("POST", "/api/admin/acl/default", SUPER, None),
     ("POST", "/api/admin/plans", SUPER, None),
+    ("GET", "/api/admin/assistant", SUPER, None),  # Ask Claude: monthly cost cap, spend per account (app/assistant.py)
+    ("POST", "/api/admin/assistant", SUPER, None),
     ("DELETE", "/api/admin/plans/{name}", SUPER, None),
     ("GET", "/api/admin/activity", SUPER, None),
     ("GET", "/api/admin/users/{aid}/access", SUPER, None),
