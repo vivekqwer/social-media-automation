@@ -13,6 +13,7 @@ import copy
 import html
 import json
 import logging
+import math
 import re
 from datetime import datetime, timedelta
 from urllib.parse import quote
@@ -181,8 +182,13 @@ def measure(dest_id: int) -> dict:
     st = get_setting(f"ypp-an-status:{dest_id}") or ("ok" if a else "waiting")
     for m, k90, k28 in (("shorts_views_90d", "shorts_views_90d", "shorts_views_28d"),
                         ("watch_hours_365d", "watch_hours_365d", "watch_hours_28d")):
-        if a and st == "ok":
+        if a:  # the last numbers stay visible when a later read failed; the note says why they are old
             out[m] = {"value": a.get(k90), "rate": (a.get(k28) or 0) / 28, "status": "ok", "at": a.get("fetched_at")}
+            if st != "ok":
+                out[m]["note"] = "Last read failed (" + {"reconnect": "connect the channel again with Analytics access",
+                                                         "api_off": "the YouTube Analytics API is switched off",
+                                                         "quota": "YouTube's daily limit"}.get(st, st[:80]) + \
+                                 "); these are the numbers from " + str(a.get("fetched_at") or "")[:10] + "."
         else:
             out[m] = {"value": None, "rate": None, "status": st if st != "ok" else "waiting"}
     return out
@@ -237,12 +243,13 @@ def _cond(c: dict, m: dict) -> dict:
     row = {"metric": c["metric"], "label": label, "target": target, "value": v, "status": got.get("status", "waiting"),
            "todo": todo, "note": got.get("note"), "eta_days": None, "eta": ""}
     if v is None:
-        row["pct"] = 0
+        row["pct"], row["ok"] = 0, False
         row["eta"] = {"reconnect": "Needs the channel connected again with Analytics access (My channels → Connect).",
                       "api_off": "The YouTube Analytics API is switched off in the Google project."}.get(row["status"], "Not read yet.")
         return row
-    row["pct"] = min(100, round(v * 100 / target, 1))
-    if v >= target:
+    row["ok"] = v >= target  # eligibility uses the real numbers, never a rounded percentage
+    row["pct"] = 100 if row["ok"] else min(99.9, math.floor(v * 1000 / target) / 10)
+    if row["ok"]:
         row["eta"], row["eta_days"] = "Reached", 0
     elif not rate or rate <= 0:
         row["eta"] = "Estimate: not growing at the recent pace."
@@ -264,7 +271,8 @@ def tier_progress(t: dict, m: dict) -> dict:
         parts.append(max(path_pct))
     pct = min(parts) if parts else 0
     return {"key": t["key"], "name": t["name"], "note": t.get("note"), "required": req, "paths": paths,
-            "path_pct": path_pct, "pct": pct, "eligible": pct >= 100}
+            "path_pct": path_pct, "pct": pct,
+            "eligible": bool(req or paths) and all(c["ok"] for c in req) and (not paths or any(all(c["ok"] for c in p) for p in paths))}
 
 
 def channel_progress(dest_id: int, r: dict | None = None) -> list[dict]:
@@ -282,8 +290,11 @@ def notify_reached(dest_id: int, name: str, tiers: list[dict]) -> list[str]:
         key = f"ypp-notified:{dest_id}:{t['key']}"
         if not t["eligible"] or get_setting(key):
             continue
+        if (get_setting(f"ypp-status:{dest_id}") or "not_applied") in ("applied", "approved"):
+            set_setting(key, "already " + get_setting(f"ypp-status:{dest_id}"))  # nothing to tell: they applied already
+            continue
         set_setting(key, utcnow().isoformat(timespec="seconds"))  # first: a failing send must not repeat every day
-        notify(f"🎉 {name}: the numbers for “{t['name']}” are reached (as far as the app can measure).\n"
+        notify(f"🎉 {html.escape(name)}: the numbers for “{html.escape(t['name'])}” are reached (as far as the app can measure).\n"
                "This does not start earning by itself: apply in YouTube Studio → Earn; YouTube reviews it "
                "(typically about a month). Open Monetization in the dashboard for the checklist.")
         sent.append(t["key"])
@@ -319,16 +330,20 @@ def earnings_view(dest_id: int, dest_name: str = "") -> dict:
     raw = get_setting(f"ypp-earn:{dest_id}") if scope else None
     if not raw:
         return out
-    data = json.loads(raw)
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return out
     today = utcnow().date()
     by = {d["day"]: d["revenue"] for d in data["days"]}
+    last = max(by) if by else None
     month = today.strftime("%Y-%m")
     with SessionLocal() as s:
         titles = dict(s.query(VideoStat.video_id, VideoStat.title).filter(VideoStat.destination_id == dest_id).all())
     out.update({"currency": data["currency"], "fetched_at": data["fetched_at"],
-                "today": by.get(today.isoformat()), "yesterday": by.get((today - timedelta(days=1)).isoformat()),
+                "last_day": last, "last_day_revenue": by.get(last) if last else None,  # YouTube adds a day 2-3 days late
+                "yesterday": by.get((today - timedelta(days=1)).isoformat()),
                 "month": round(sum(v for k, v in by.items() if k.startswith(month)), 2),
-                "last_day": max(by) if by else None,
                 "videos": [{**v, "title": titles.get(v["video_id"], "")} for v in data["videos"] if v["revenue"] > 0][:30]})
     return out
 
@@ -341,11 +356,15 @@ def _dests() -> list[tuple[int, str]]:
 
 def _fail_status(e: Exception) -> str:
     m = str(e)
-    if isinstance(e, youtube.NeedsReconnect) or "insufficient" in m.lower() or "403" in m:
+    if isinstance(e, youtube.NeedsReconnect):
         return "reconnect"
     if "has not been used" in m or "is disabled" in m:
         return "api_off"
-    return "error: " + m[:160]
+    if "quota" in m.lower():
+        return "quota"
+    if "insufficient" in m.lower():
+        return "reconnect"
+    return "error: " + m[:160]  # e.g. a 403 for a channel without revenue reports: shown as YouTube said it
 
 
 def refresh(force: bool = False) -> dict:
@@ -530,7 +549,7 @@ def check_rules(force: bool = False) -> dict:
 
         def unsure(why: str):
             notify_once("ypp-rules-unsure", "Monetization rules: the weekly check could not read YouTube's eligibility page "
-                        f"for sure ({why}). Nothing was changed — please check {HELP_URL} and, if the numbers changed, "
+                        f"for sure ({html.escape(why)}). Nothing was changed — please check {HELP_URL} and, if the numbers changed, "
                         "edit them in Monetization → Rules (Super Admin).", every_minutes=6 * 24 * 60)
             return done("uncertain", why=why)
 

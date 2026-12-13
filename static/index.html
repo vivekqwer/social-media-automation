@@ -875,8 +875,8 @@ function moTier(t){
 function moMoney(e,cur){const f=x=>x==null?'—':(cur==='INR'?inr(x):x.toFixed(2)+' '+esc(cur));
   if(!e.scope)return `<div class="sm mut" style="margin-top:12px">Earnings: not connected. After YouTube approves the channel, use <b>Connect earnings</b> (sign in with this channel and allow “view monetary reports”). No numbers are shown without it.</div>`;
   if(!e.fetched_at)return `<div class="sm mut" style="margin-top:12px">Earnings: connected — ${e.status==='ok'||e.status==='waiting'?'the first numbers come with the next update.':'YouTube said: '+esc(e.status)+' (a channel that is not in the Partner Program has no revenue reports).'}</div>`;
-  return `<div style="margin-top:14px"><b>Estimated earnings</b> <span class="sm mut">(YouTube's estimate, added 1-2 days late; last day with data: ${esc(e.last_day||'—')})</span>
-   <div class="row" style="gap:18px;margin:8px 0"><div>Today so far<br><b>${e.today==null?'not yet':f(e.today)}</b></div><div>Yesterday<br><b>${e.yesterday==null?'not yet':f(e.yesterday)}</b></div><div>This month<br><b>${f(e.month)}</b></div></div>
+  return `<div style="margin-top:14px"><b>Estimated earnings</b> <span class="sm mut">(YouTube's estimate, added 2-3 days late, so today has no number yet)</span>
+   <div class="row" style="gap:18px;margin:8px 0"><div>Last day with data${e.last_day?' ('+esc(e.last_day)+')':''}<br><b>${e.last_day_revenue==null?'not yet':f(e.last_day_revenue)}</b></div><div>Yesterday<br><b>${e.yesterday==null?'not yet':f(e.yesterday)}</b></div><div>This month<br><b>${f(e.month)}</b></div></div>
    ${e.videos&&e.videos.length?`<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Video (last 28 days)</th><th style="text-align:right">Views</th><th style="text-align:right">Earned</th></tr></thead><tbody>${e.videos.map(v=>`<tr><td><a href="https://youtu.be/${esc(v.video_id)}" target="_blank" rel="noopener">${esc(v.title||v.video_id)}</a></td><td style="text-align:right">${num(v.views)}</td><td style="text-align:right">${f(v.revenue)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="sm mut">No video earned anything in the last 28 days yet.</div>'}</div>`}
 function renderMoney(){
   const r=MO.rules;
@@ -894,7 +894,7 @@ function renderMoney(){
   $$('[data-most]').forEach(el=>el.onchange=()=>once(async()=>{MO=await api('/api/monetization/status','POST',{dest_id:+el.dataset.most,status:el.value});renderMoney();toast('Status saved')}));
   const lc=r.last_check;
   $('#mo-rsub').innerHTML=`From <a href="${esc(r.source)}" target="_blank" rel="noopener">YouTube's help page</a>. Rules updated on <b>${esc(r.updated_at||'—')}</b>${lc?' · last weekly check '+when(lc.at)+': '+esc(lc.result==='same'?'no change':lc.result==='updated'?'updated':'could not read it for sure — nothing changed'):''}.`;
-  $('#mo-rules').innerHTML=r.tiers.map(t=>`<div class="sm" style="margin-bottom:6px"><b>${esc(t.name)}</b>${t.active===false?' <span class="mut">(not used: '+esc(t.note||'switched off')+')</span>':''}: ${t.required.map(c=>num(c.target)+' '+esc(c.metric.replace(/_/g,' '))).join(' + ')}${t.paths.length?' + one of: '+t.paths.map(p=>p.map(c=>num(c.target)+' '+esc(c.metric.replace(/_/g,' '))).join(' + ')).join(' / '):''}</div>`).join('')
+  $('#mo-rules').innerHTML=r.tiers.map(t=>`<div class="sm" style="margin-bottom:6px"><b>${esc(t.name)}</b>${t.active===false?' <span class="mut">(not used: '+esc(t.note||'switched off')+')</span>':''}: ${(t.required||[]).map(c=>num(c.target)+' '+esc(c.metric.replace(/_/g,' '))).join(' + ')}${(t.paths||[]).length?' + one of: '+t.paths.map(p=>p.map(c=>num(c.target)+' '+esc(c.metric.replace(/_/g,' '))).join(' + ')).join(' / '):''}</div>`).join('')
     +(r.history.length?`<div class="sm mut">Earlier versions kept: ${r.history.map(h=>esc((h.at||'').slice(0,10))+' ('+esc(h.why||'')+')').join(', ')}</div>`:'')
     +(MO.is_super?`<details style="margin-top:10px"><summary class="sm"><b>Edit the rules (Super Admin)</b></summary><textarea id="mo-json" rows="14" style="width:100%;font-family:monospace;font-size:12px;margin-top:6px">${esc(MO.rules_json||'')}</textarea>
       <div class="row" style="gap:8px;margin-top:6px"><button class="btn sm" id="mo-save">Save rules</button><button class="btn outline sm" id="mo-check">Check YouTube's page now</button></div></details>`:'');
@@ -903,7 +903,7 @@ function renderMoney(){
 }
 async function loadMoney(){if(!MO)$('#mo-chans').innerHTML=skel(2);MO=await api('/api/monetization');renderMoney()}
 $('#mo-sync').onclick=()=>once(async()=>{MO=await api('/api/monetization/refresh','POST');renderMoney();toast(MO.refreshed?'Updated from YouTube':'Updated a few minutes ago — try again later')},$('#mo-sync'));
-$('#mo-earn').onclick=()=>localStorage.setItem('yppEarn','1');
+$('#mo-earn').onclick=()=>localStorage.setItem('yppEarn',String(Date.now()));/* only the return from this sign-in (15 min) opens Monetization */
 function ideaRow(v,extra){return `<tr><td><a href="https://youtu.be/${esc(v.video_id)}" target="_blank" rel="noopener" class="row" style="gap:10px;flex-wrap:nowrap;color:inherit;text-decoration:none"><img src="https://i.ytimg.com/vi/${esc(v.video_id)}/default.jpg" style="width:64px;border-radius:6px" alt=""><span>${esc(v.title)}</span></a></td><td class="mut sm">${esc(v.channel||'')}</td>${extra}<td style="text-align:right"><button class="btn outline sm" data-topic="${esc(v.title)}">Add as topic</button></td></tr>`}
 // ---------- Ideas -> What works (app/learn.py): what the channel's numbers say, and auto-tune ----------
 let WW=null;
@@ -2654,14 +2654,14 @@ $('#us-test').onclick=()=>once(async()=>{const r=await api('/api/admin/selftest'
 
 paintIcons();
 loadMe();
-(()=>{const q=new URLSearchParams(location.search);if(q.has('limit')){history.replaceState(null,'',location.pathname);window.PLANOPEN=true;go('settings');setTimeout(()=>toast(q.get('limit'),true),500);return}
+(()=>{const q=new URLSearchParams(location.search);const yppEarn=+(localStorage.getItem('yppEarn')||0)>Date.now()-15*60000;localStorage.removeItem('yppEarn');if(q.has('limit')){history.replaceState(null,'',location.pathname);window.PLANOPEN=true;go('settings');setTimeout(()=>toast(q.get('limit'),true),500);return}
   if(!q.has('connected')&&!q.has('connect_error')&&!q.has('gmail')&&!q.has('gmail_error'))return go('dashboard');
   history.replaceState(null,'',location.pathname);
   if(q.has('connect_error')){const msg=q.get('connect_error');loadMe().then(()=>{if(window.OBLOCK){go('start');toast('The channel was not connected: '+msg+' — read the steps on this page again',true)}
       else{window.GUIDEOPEN='youtube';go('guide');toast('The channel was not connected: '+msg+' — see step “YouTube channel connected” for what to do',true)}});return}
   if(q.has('gmail_error')){window.GUIDEOPEN='gmail';go('guide');setTimeout(()=>toast('Gmail was not connected: '+q.get('gmail_error')+' — see step “Gmail connected”',true),400);return}
   if(q.has('gmail')){go('settings');setTimeout(()=>toast('Gmail connected'),400);return}
-  if(localStorage.getItem('yppEarn')){localStorage.removeItem('yppEarn');go('monetization');setTimeout(()=>toast('Connected again — earnings appear after the next update (YouTube adds them 1-2 days later)'),400);return}
+  if(yppEarn){go('monetization');setTimeout(()=>toast('Connected again — earnings appear after the next update (YouTube adds them 1-2 days later)'),400);return}
   window.JUSTCONNECTED=q.get('new')==='1'?+q.get('connected'):null;go('settings');
   setTimeout(()=>toast(q.get('new')==='1'?'Channel connected':'Channel reconnected — its login is fresh again'),400)})();
 setInterval(()=>{if(!$('#p-dashboard').classList.contains('hide')&&!CUR)loadDash().catch(()=>{})},30000);

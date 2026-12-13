@@ -230,8 +230,9 @@ with mk() as owner, mk() as c1, mk() as anon:
     set_setting("ypp-refresh-at", "")
     e = owner.post("/api/monetization/refresh").json()["channels"][0]["earnings"]
     month = round(sum(v for k, v in REV["days"] if k.startswith(today.strftime("%Y-%m"))), 2)
-    ok(e["scope"] and e["yesterday"] == 52.25 and e["today"] is None and e["month"] == month and e["currency"] == "INR",
-       f"yesterday / today not yet (1-2 day delay) / this month: {e.get('yesterday')} {e.get('today')} {e.get('month')}")
+    ok(e["scope"] and e["yesterday"] == 52.25 and e["last_day"] == (today - timedelta(days=1)).isoformat() and e["last_day_revenue"] == 52.25
+       and e["month"] == month and e["currency"] == "INR" and "today" not in e,
+       f"yesterday / last day with data (YouTube is late) / this month: {e.get('yesterday')} {e.get('last_day')} {e.get('month')}")
     ok([v["video_id"] for v in e["videos"]] == ["Foo00000001"] and e["videos"][0]["title"] == "Foodfallen short 1", "per Short, with its title; zero rows left out")
 
     # a customer: own channels only, own notification, switch off = blocked
@@ -283,3 +284,33 @@ ok(("page.monetization", "pages") in [(k, g) for k, g, _l, _d in acl.PERMS] and 
 html = open(os.path.join(os.environ.get("RS_CODE", r"D:\integ-final"), "static", "index.html"), encoding="utf-8").read()
 ok('data-p="monetization"' in html and "'monetization'" in html and 'id="p-monetization"' in html and "Reaching 100% does not start earning" in html,
    "the page is in the dashboard, with the honest wording")
+
+# ---------- 5. found by the review before going live ----------
+m3 = {"subscribers": {"value": 1000, "rate": 1, "status": "ok"}, "watch_hours_365d": {"value": 3999, "rate": 1, "status": "ok"},
+      "shorts_views_90d": {"value": 9_999_000, "rate": 1, "status": "ok"}}
+p3 = mo.tier_progress(t, m3)
+ok(not p3["eligible"] and p3["pct"] < 100 and p3["paths"][0][0]["pct"] == 99.9, "3,999 of 4,000 hours is NOT reached (no rounding up to 100%)")
+ok(mo.tier_progress(t, {**m3, "watch_hours_365d": {"value": 4000, "rate": 1, "status": "ok"}})["eligible"], "4,000 exactly is reached")
+with tenant.use(tenant.OWNER):
+    with SessionLocal() as s:
+        dd = Destination(channel_id="UC-amp", name="Food & <Fun>", token="x"); s.add(dd); s.commit(); amp = dd.id
+    sent.clear()
+    mo.notify_reached(amp, "Food & <Fun>", [{**p2, "key": "ypp"}])
+    ok(len(sent) == 1 and "Food &amp; &lt;Fun&gt;" in sent[0][1], "names are escaped for Telegram's HTML mode")
+    set_setting(f"ypp-status:{amp}", "approved")
+    sent.clear()
+    mo.notify_reached(amp, "x", [{**p2, "key": "fan"}])
+    ok(not sent, "a channel that already applied / is approved gets no 'reached' message")
+    ok(mo._fail_status(RuntimeError("<HttpError 403 ... YouTube Analytics API has not been used in project 1 before or it is disabled>")) == "api_off"
+       and mo._fail_status(RuntimeError("<HttpError 403 quotaExceeded>")) == "quota"
+       and mo._fail_status(RuntimeError("<HttpError 403 Request had insufficient authentication scopes>")) == "reconnect"
+       and mo._fail_status(youtube.NeedsReconnect()) == "reconnect", "API off / quota / missing scope are told apart (not all 'reconnect')")
+    set_setting(f"ypp-an:{amp}", json.dumps({"fetched_at": "2026-12-01T00:00:00Z", "shorts_views_90d": 5000, "shorts_views_28d": 100,
+                                              "watch_hours_365d": 10, "watch_hours_28d": 1}))
+    set_setting(f"ypp-an-status:{amp}", "error: boom")
+    mm = mo.measure(amp)
+    ok(mm["shorts_views_90d"]["value"] == 5000 and "2026-12-01" in mm["shorts_views_90d"]["note"], "a failed read keeps the last numbers, with a note")
+    set_setting(f"ypp-earn:{amp}", "{broken")
+    SCOPES[(tenant.OWNER, amp)] = [youtube.MONETARY_SCOPE]
+    ok(mo.earnings_view(amp)["scope"] is True, "broken stored earnings do not break the page")
+ok("(t.required||[])" in html and "yppEarn',String(Date.now())" in html, "the rules list survives a tier without 'required'; the earnings flag expires")

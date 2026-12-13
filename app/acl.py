@@ -243,9 +243,9 @@ ROUTES = [
     ("DELETE", "/api/admin/promo/{pid}", SUPER, "Deleted a promo Reel"),
     ("POST", "/api/admin/promo/{pid}/retry", SUPER, "Tried a promo Reel again"),
     ("GET", "/promo-media/{pid}/{exp}/{sig}.mp4", ANYONE, None),  # signed, short-lived link for Instagram
-    ("POST", "/api/admin/workers/{wid}/central", SUPER, None),
+    ("POST", "/api/admin/workers/{wid}/central", SUPER, None),  # a helper of the owner's copy serves every account
     ("POST", "/api/admin/monetization/rules", SUPER, None),  # the YPP rules JSON, by hand (app/monetization.py)
-    ("POST", "/api/admin/monetization/check", SUPER, None),  # read YouTube's help page now  # a helper of the owner's copy serves every account
+    ("POST", "/api/admin/monetization/check", SUPER, None),  # read YouTube's help page now
     # --- pages: what each one reads
     ("GET", "/api/overview", SIGNED, None),  # counts and channel list every page needs
     ("GET", "/api/stats", SIGNED, None),
