@@ -2728,20 +2728,34 @@ class KeyIn(BaseModel):
 
 
 class FaceSizeIn(BaseModel):
-    size: Literal["S", "M", "L"]
+    size: Literal["0", "S", "M", "L"]  # "0" = no photo on thumbnails or on the Shorts' title band
 
 
 @app.get("/api/settings/face-size")
 def face_size_get():
-    return {"size": get_setting("thumb_face_size") or "S", "has_face": faces.DEFAULT_FACE.exists()}  # no 404 probe needed
+    return {"size": get_setting("thumb_face_size") or "S", "has_face": faces.DEFAULT_FACE.exists(),  # no 404 probe needed
+            "pop": (get_setting("thumb_pop") or "1") != "0"}
 
 
 @app.post("/api/settings/face-size")
 def face_size_set(body: FaceSizeIn):
-    """How big the face is on thumbnails. Thumbnails of clips that are not uploaded yet are made again."""
+    """How big the face is on thumbnails ("0" = none, also not on the Shorts' title band: waiting Shorts are made
+    again by the look re-make job). Thumbnails of clips that are not uploaded yet are made again."""
     set_setting("thumb_face_size", body.size)
     executor.submit(_rethumb, None)
     return {"size": body.size}
+
+
+class ThumbPopIn(BaseModel):
+    on: bool
+
+
+@app.post("/api/settings/thumb-pop")
+def thumb_pop_set(body: ThumbPopIn):
+    """Food pop-out on automatic thumbnails (app/foodpop.py). Thumbnails of clips not uploaded yet are made again."""
+    set_setting("thumb_pop", "1" if body.on else "0")
+    executor.submit(_rethumb, None)
+    return {"on": body.on}
 
 
 class QueueCapIn(BaseModel):
@@ -5766,6 +5780,8 @@ def _rethumb(dest_id: int | None):
             c = s.get(Clip, cid)
             if c is None or c.status not in ("rendered", "queued") or c.thumb_custom:
                 continue
+            if isinstance(c.kw, dict) and (c.kw.get("long") or c.kw.get("film")):
+                continue  # long videos and films have their own thumbnails
             if c.output_path and Path(c.output_path).exists():
                 try:
                     c.thumb_path, c.thumb_note = str(make_thumbnail(c, s.get(Project, c.project_id))), None

@@ -458,7 +458,9 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
               <div class="cb row" style="flex-wrap:nowrap;align-items:center"><div id="face-prev" style="width:96px;height:96px;border-radius:12px;background:var(--muted) center/contain no-repeat;flex:none"></div>
                 <div style="display:flex;flex-direction:column;gap:8px"><label class="btn sm"><i data-ico="image"></i><span id="face-lbl">Upload face photo</span><input type="file" accept="image/jpeg,image/png,image/webp" data-face="0" hidden></label>
                 <button class="btn ghost sm hide" id="face-del">Remove</button><span class="mut sm" id="face-note"></span>
-                <label class="row sm" style="gap:8px">Size on thumbnails<select id="face-size" style="width:auto"><option value="S">Small</option><option value="M">Medium</option><option value="L">Large</option></select></label></div></div></div>
+                <label class="row sm" style="gap:8px">My photo<select id="face-size" style="width:auto"><option value="0">Off (no photo)</option><option value="S">Small</option><option value="M">Medium</option><option value="L">Large</option></select></label></div></div>
+              <div class="cb"><label class="row" style="gap:10px;font-weight:500"><span class="switch"><input type="checkbox" id="pop-on" checked><i></i></span>Food pop-out thumbnails</label>
+                <p class="mut sm" style="margin:6px 0 0">The dish is cut out of the video's own best frame and lifted over a soft, blurred copy of it (white edge, warm glow). Pictures without one clear dish keep the normal design. Free, made on the server for every video.</p></div></div>
             <div class="card"><div class="ch"><div><h3>Like &amp; subscribe reminder</h3><p>A small line that appears once, for about 3 seconds near the end of every new video (Shorts and normal videos). No sound, no blinking. Clips shorter than 8 seconds get none.</p></div><span class="badge" id="rm-badge">…</span></div>
               <div class="cb"><label class="row" style="gap:10px;font-weight:500"><span class="switch"><input type="checkbox" id="rm-on" checked><i></i></span>Show it on my videos</label>
                 <div class="row" style="margin-top:10px;align-items:flex-end"><label class="f grow">Words<select id="rm-preset"></select></label><label class="f grow hide" id="rm-custom-wrap">Your own words (up to 40 letters, no emoji)<input id="rm-custom" maxlength="40" placeholder="Like, share and subscribe for more"></label><button class="btn" id="rm-save">Save</button></div>
@@ -1582,7 +1584,7 @@ async function loadPhone(){let p;try{p=await api('/api/phone')}catch(e){return}c
   if($('#ph-tog'))$('#ph-tog').onclick=()=>once(async()=>{await api('/api/phone','POST',{action:p.on?'off':'on'});loadPhone()},$('#ph-tog'));
   if($('#ph-new'))$('#ph-new').onclick=()=>once(async()=>{if(!confirm('Make a new QR code? The phone that scanned the old one stops getting messages until it scans the new one.'))return;await api('/api/phone','POST',{action:'new'});loadPhone()},$('#ph-new'));
 }
-async function loadFaceSize(){loadReminder();loadSubAnim();loadComment();loadWeekly();try{$('#face-size').value=(await api('/api/settings/face-size')).size}catch(e){}}
+async function loadFaceSize(){loadReminder();loadSubAnim();loadComment();loadWeekly();try{const f=await api('/api/settings/face-size');$('#face-size').value=f.size;$('#pop-on').checked=f.pop!==false}catch(e){}}
 async function loadReminder(){let r;try{r=await api('/api/settings/reminder')}catch(e){return}
   $('#rm-on').checked=!!r.on;$('#rm-preset').innerHTML=r.presets.map(p=>`<option value="${esc(p.key)}">${esc(p.text)}</option>`).join('')+'<option value="custom">My own words…</option>';
   $('#rm-preset').value=r.preset;$('#rm-custom').value=r.custom||'';rmShow();
@@ -1805,7 +1807,8 @@ $('#e-fc-save').onclick=()=>once(async()=>{const id=CUR.id;const c=await api(`/a
 $('#sa-save').onclick=()=>once(async()=>{await api('/api/settings/subscribe-anim','POST',{on:$('#sa-on').checked,pos:$('#sa-pos').value});toast('Saved — new clips use it; clips that are waiting get it by themselves, one at a time.');loadSubAnim()},$('#sa-save'));
 $('#sa-remake').onclick=()=>once(async()=>{const r=await api('/api/subscribe-anim/remake','POST',{});toast(r.waiting?`${r.waiting} waiting clip(s) get the animation, one at a time (about ${r.minutes} min). Upload times stay the same.`:'Every waiting clip already has it.');loadSubAnim()},$('#sa-remake'));
 $('#rm-save').onclick=()=>once(async()=>{await api('/api/settings/reminder','POST',{on:$('#rm-on').checked,preset:$('#rm-preset').value,custom:$('#rm-custom').value});toast('Saved — new clips use it. Clips that are already made: Clips → “Make all waiting clips again”.');loadReminder()},$('#rm-save'));
-$('#face-size').onchange=()=>once(async()=>{await api('/api/settings/face-size','POST',{size:$('#face-size').value});toast('Saved — thumbnails of clips that are not uploaded yet are being made again')});
+$('#face-size').onchange=()=>once(async()=>{await api('/api/settings/face-size','POST',{size:$('#face-size').value});toast($('#face-size').value==='0'?'Saved — no photo from now on. Thumbnails of waiting clips are made again; waiting Shorts get a title band without the photo, a few at a time':'Saved — thumbnails of clips that are not uploaded yet are being made again')});
+$('#pop-on').onchange=()=>once(async()=>{await api('/api/settings/thumb-pop','POST',{on:$('#pop-on').checked});toast('Saved — thumbnails of clips that are not uploaded yet are being made again')});
 async function loadGmail(){const g=await api('/api/gmail');const b=$('#gm-badge');b.className='badge '+(g.email?'uploaded':'outline');b.textContent=g.email?'Connected':'Not connected';
   const mi=await api('/api/settings/mail');
   $('#gm-box').innerHTML=g.email?`<div class="row"><span>Sending as <b>${esc(g.email)}</b></span><button class="btn ghost sm" id="gm-del">Disconnect</button></div>
@@ -2359,7 +2362,7 @@ const PERM_HIDE={'page.quick':'#top-quick,#nav-quick',
   'clips.create':'#fm-write,#fm-now,#fm-now-long,[data-alact-do=again],#top-new,#new-clip,[onclick="openNewModal()"],[data-again],#e-again','clips.own_video':'#up-video',
   'clips.edit':'#e-kw,#e-meta,#e-meta,#e-addov','clips.approve':'[data-fmok],#e-approve,#e-unq,[data-approve],[data-pca],#pc-all','clips.discard':'[data-fmno],#e-gone-rm,[data-alact-do=remove],[data-alact-do=restore],#e-del,#e-rewrite,[data-pcs],[data-pcu]','uploads.auto':'label:has(#pc-auto)',
   'clips.rerender':'[data-alact-do=retry_clip],#re-all,#e-render,#e-refetch,#sa-remake','uploads.comment':'.card:has(#fc-on),#e-fc-box','clips.upload_now':'#e-now','clips.thumbnail':'#e-tgen,#e-tpush,#e-tfile',
-  'clips.face':'.card:has(#face-prev),label:has([data-face])','thumbs.designer':'#e-tdesign','clips.captions':'#e-cgen','clips.voice':'#e-tts,#e-vfile',
+  'clips.face':'.card:has(#face-prev),label:has([data-face])','thumbs.designer':'#e-tdesign,.cb:has(#pop-on)','clips.captions':'#e-cgen','clips.voice':'#e-tts,#e-vfile',
   'gmail.connect':'a[href="/auth/gmail"],#gm-del','gmail.send':'[data-pmsend],#vr-send,#pm-auto-box',
   'permissions.manage':'#pm-emails,#pm-find,[data-pmfind],[data-pmconfirm],[data-pmgr],[data-pmno],[data-pmask],[data-pmyes],[data-pmskip],[data-pmundo],#gm-idsave',
   'ideas.competitors':'#id-add,#id-scan,#id-q','meta.use':'.card:has(#mt-box)','telegram.use':'.card:has(#tg-box)','report.weekly':'.card:has(#wr-on)','whatsapp.use':'.card:has(#wa-box)','watchdog.repair':'#wd-run','pexels.use':'.card:has(#px-key)',

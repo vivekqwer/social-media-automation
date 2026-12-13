@@ -394,6 +394,7 @@ def render_clip(project: Project, clip: Clip) -> Path:
         raise RuntimeError("ffmpeg failed: " + r.stderr[-600:])
     (workdir / "body.tmp.mp4").replace(workdir / "body.mp4")  # a half-written file never becomes the video
     clip.music = mkey  # what the video has now: the credit in the texts follows this (app/music.py)
+    clip.band_face = bool(banner and banner.get("face"))  # the photo on the title band (branding.needs_band)
     shutil.copyfile(workdir / "body.mp4", workdir / "out.tmp.mp4")
     (workdir / "out.tmp.mp4").replace(workdir / "out.mp4")
     return workdir / "out.mp4"
@@ -552,6 +553,7 @@ def run_render(clip_id: int):
             clip.output_path = extra["output_path"] = str(render_clip(project, clip))  # the thumbnail needs it
             extra["cut_v"] = cut_version(clip)  # a Short made now starts and ends on a hard cut (CUT_VERSION)
             extra["music"] = clip.music
+            extra["band_face"] = clip.band_face
             if clip.description:  # the music credit, exactly for what the video has (none = taken out)
                 from .music import with_credit
 

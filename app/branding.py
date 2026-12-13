@@ -75,4 +75,30 @@ def make_banner(clip, project, W: int, H: int, workdir: Path) -> dict | None:
         lines = textwrap.wrap(text, max(6, int(width / (fs * wide))))
     lines = lines[:2]
     return {"path": "banner.png", "y": top - pad, "lines": lines, "x": x, "cy": top + band_h // 2, "fs": fs,
-            "font": "Noto Sans Devanagari" if hindi else "Anton"}
+            "font": "Noto Sans Devanagari" if hindi else "Anton", "face": bool(fp)}
+
+
+def needs_band(c) -> bool:
+    """A waiting Short whose burned-in title band has the face photo while it should not (or the other way round),
+    e.g. after "My photo: Off". Only a full render changes the band: subscribe_anim's look re-make does it, with
+    the same try limit as the music (app/music.py tries)."""
+    if c.youtube_id or c.pc_item_id or c.status not in ("queued", "rendered") or c.aspect == "16:9":
+        return False
+    if getattr(c, "frame_title", None) is False or (isinstance(c.kw, dict) and (c.kw.get("film") or c.kw.get("long"))):
+        return False
+    from .faces import face_for
+
+    want = getattr(c, "thumb_face", None) is not False and face_for(c.destination_id) is not None
+    if want:
+        return False  # only taking the photo OFF re-makes videos; a new photo changes the pictures only (as before)
+    had = getattr(c, "band_face", None)
+    if had is None:  # made before this was noted: it had the photo when one was set (best guess from the files)
+        from .faces import DEFAULT_FACE, face_path
+
+        had = getattr(c, "thumb_face", None) is not False and (DEFAULT_FACE.exists() or
+                                                               bool(c.destination_id and face_path(c.destination_id).exists()))
+    if not had:
+        return False
+    from .music import MAX_TRIES, tries
+
+    return tries().get(str(c.id), 0) < MAX_TRIES

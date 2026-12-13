@@ -27,7 +27,19 @@ def face_path(dest_id) -> Path:
 DEFAULT_FACE = DATA_DIR / "faces" / "default.png"  # used by every channel that has no face of its own
 
 
+def face_on() -> bool:
+    """The account's "My photo" setting: "0" = no photo anywhere (thumbnails, the title band on Shorts)."""
+    try:
+        from .db import get_setting
+
+        return (get_setting("thumb_face_size") or "S") != "0"
+    except Exception:  # noqa: BLE001  (no account context, e.g. a tool on the PC)
+        return True
+
+
 def face_for(dest_id) -> Path | None:
+    if not face_on():
+        return None
     for p in ((face_path(dest_id),) if dest_id else ()) + (DEFAULT_FACE,):
         if p.exists():
             return p

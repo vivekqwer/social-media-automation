@@ -34,7 +34,9 @@ from .config import FONTS_DIR, ffmpeg_bin
 
 log = logging.getLogger(__name__)
 
-VERSION = "d1"  # clip.thumb_style of a designer thumbnail ("d1" or "d1:<layout chosen by the owner>")
+VERSION = "d2"  # clip.thumb_style of a designer thumbnail ("d2" or "d2:<layout chosen by the owner>"); d2 = food pop-out
+OLD_DESIGNS = ("d1",)
+_LAST = threading.local()  # _LAST.pop: did the last compose() on this thread really lift a dish out (refresh_old)  # earlier designer versions: waiting clips with these are re-made by refresh_old
 CLASSIC = "classic"
 LAYOUTS = ["top", "box", "band", "arrow"]
 MAX_BYTES = 1_900_000
@@ -706,7 +708,7 @@ def source_image(clip, project, variant: int) -> Image.Image:
 
 
 def compose(img: Image.Image, W: int, H: int, words: list[str], own: bool, layout: int, face: Image.Image | None = None,
-            face_scale: float = 1.0, workdir: Path | None = None, out: Path | None = None) -> Path:
+            face_scale: float = 1.0, workdir: Path | None = None, out: Path | None = None, pop: bool = False) -> Path:
     """One designer thumbnail from a source picture. Pure (no database): used by make() and by the samples."""
     from .render import _esc
     from .thumbs import _paste_face
@@ -725,6 +727,16 @@ def compose(img: Image.Image, W: int, H: int, words: list[str], own: bool, layou
     zoom = 1.25 if (subj[3] and subj[2] < 0.12) else 1.15
     base, (sx, sy, sr) = crop_to(img, W, H, subj, target, zoom)
     base = grade(base).convert("RGBA")
+    _LAST.pop = False
+    if pop:  # the dish lifted out of its own frame (app/foodpop.py); nothing clear to lift: the normal picture
+        try:
+            from .foodpop import pop as _pop
+
+            lifted = _pop(base)
+            if lifted is not None:
+                base, _LAST.pop = lifted, True
+        except Exception as e:  # noqa: BLE001  (a missing model or a bad frame never stops the thumbnail)
+            log.info("thumb pop-out: %s", str(e)[:200])
 
     # the area every surface shows (Shorts: centre, clear of the top bar and the title at the bottom;
     # 16:9: left part, clear of the duration stamp at the bottom right)
@@ -903,7 +915,9 @@ def make(clip, project) -> Path:
 
         face, fscale = Image.open(fp).convert("RGBA"), face_scale()
     lay = layout_for(clip.id, variant, owner_layout(clip))
-    return compose(img, W, H, words, own, lay, face, fscale, workdir, workdir / "thumb.jpg")
+    from .foodpop import on as pop_on
+
+    return compose(img, W, H, words, own, lay, face, fscale, workdir, workdir / "thumb.jpg", pop=pop_on())
 
 
 def keep_frame(clip, project, variant: int) -> Path:
@@ -944,13 +958,19 @@ def candidates(s, now):
 
     from .db import Clip
 
+    from .foodpop import on as pop_on
+
     soon = now + timedelta(hours=2)
+    which = (Clip.thumb_style.is_(None)) | (Clip.thumb_style == CLASSIC)
+    if pop_on():  # an old designer thumbnail changes only by the pop-out: without it, it would come out the same
+        which = which | Clip.thumb_style.in_(list(OLD_DESIGNS) + ["x" + d for d in OLD_DESIGNS]) | Clip.thumb_style.like(OLD_DESIGNS[0] + ":%")
     q = s.query(Clip).filter(Clip.thumb_custom.isnot(True), Clip.removed_at.is_(None), Clip.thumb_test.is_(None),
-                             (Clip.thumb_style.is_(None)) | (Clip.thumb_style == CLASSIC),
+                             which,
                              Clip.status.in_(["rendered", "queued", "uploaded"]),
                              (Clip.status == "rendered") | (Clip.publish_at > soon) |
                              ((Clip.status == "uploaded") & (Clip.publish_at > now + timedelta(minutes=30))))
-    out = [c for c in q.all() if c.status != "uploaded" or c.youtube_id]
+    out = [c for c in q.all() if (c.status != "uploaded" or c.youtube_id)
+           and not (isinstance(c.kw, dict) and (c.kw.get("long") or c.kw.get("film")))]  # made by their own code
     order = {"uploaded": 0, "queued": 1, "rendered": 2}
     return sorted(out, key=lambda c: (order[c.status], c.publish_at or now + timedelta(days=3650), c.id))
 
@@ -1016,6 +1036,8 @@ def refresh_old(max_run: int = PER_RUN) -> dict:
             if not frame_ready(c, p):
                 continue  # the video is on the PC only and no frame was kept: nothing to make it from
             uploaded = c.status == "uploaded"
+            was = str(c.thumb_style or "")
+            old_design = was.lstrip("x").split(":")[0] in OLD_DESIGNS
             if uploaded and not _push_room():
                 continue  # the day's allowance is for uploads first (clips not on YouTube yet need none)
             _count()
@@ -1029,6 +1051,10 @@ def refresh_old(max_run: int = PER_RUN) -> dict:
                     res["skipped"] += 1
                     s.commit()
                     continue  # the old thumbnail again: nothing to send, no new opening frame
+                if old_design and not getattr(_LAST, "pop", False):
+                    res["same"] = res.get("same", 0) + 1  # no dish to lift: the picture is as before, nothing to
+                    s.commit()                             # send to YouTube and no new opening frame (quota, CPU)
+                    continue
                 s.commit()
             except Exception as e:  # noqa: BLE001
                 s.rollback()

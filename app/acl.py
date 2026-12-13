@@ -370,6 +370,7 @@ ROUTES = [
     ("GET", "/api/faces/{did}", SIGNED, None),
     ("GET", "/api/settings/face-size", SIGNED, None),
     ("POST", "/api/settings/face-size", "clips.face", None),
+    ("POST", "/api/settings/thumb-pop", "thumbs.designer", None),
     ("GET", "/api/settings/queue-cap", SIGNED, None),
     ("GET", "/api/settings/upload-lead", SIGNED, None),
     ("POST", "/api/admin/upload-lead", SUPER, "Changed how early clips are sent to YouTube"),

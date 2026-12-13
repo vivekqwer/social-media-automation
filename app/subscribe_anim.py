@@ -777,9 +777,9 @@ def _needs(clip, cfg: dict, rcfg: dict | None = None) -> bool:
 def _needs_music(clip) -> bool:
     """The background music (app/music.py) it would get now is not what its video has: only a full render does that."""
     try:
-        from . import music
+        from . import branding, music
 
-        return music.needs(clip)
+        return music.needs(clip) or branding.needs_band(clip)  # the music or the photo on the title band changes
     except Exception:  # noqa: BLE001
         return False
 

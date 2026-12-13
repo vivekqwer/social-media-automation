@@ -397,6 +397,18 @@ def prepare(clip, body: Path) -> dict | None:
         return None
 
 
+
+def _face_sig(clip) -> list:
+    """Which photo the title band would carry now (none after "My photo: Off"): a cached teaser with another one is
+    made again."""
+    try:
+        from .faces import face_for
+
+        fp = face_for(getattr(clip, "destination_id", None)) if getattr(clip, "thumb_face", None) is not False else None
+        return [fp.name, int(fp.stat().st_mtime)] if fp else []
+    except Exception:  # noqa: BLE001
+        return []
+
 def build(clip, project, body: Path) -> dict:
     """Make hook.mp4 (or re-use it when nothing it depends on changed). Raises when it cannot be made."""
     from .render import DIMS, _esc, _has_audio, _subject, build_ass, build_filter, layout
@@ -420,7 +432,8 @@ def build(clip, project, body: Path) -> dict:
         sig = [src.name]
     banner_in = [getattr(clip, "title", None), getattr(clip, "frame_title", None), getattr(clip, "thumb_face", None),
                  getattr(clip, "credit_on", None), getattr(project, "channel", None), getattr(clip, "destination_id", None),
-                 getattr(clip, "fit", None), getattr(clip, "reframe", None), sorted(getattr(clip, "effects", None) or [])]
+                 getattr(clip, "fit", None), getattr(clip, "reframe", None), sorted(getattr(clip, "effects", None) or []),
+                 _face_sig(clip)]
     vol = max(0.0, min(3.0, float(getattr(clip, "orig_volume", None) if getattr(clip, "orig_volume", None) is not None else 1.0)))
     mpath = None
     try:  # the clip's background track (app/music.py): the teaser plays its first seconds, the body goes on from there
