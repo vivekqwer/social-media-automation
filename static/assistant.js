@@ -196,7 +196,7 @@ async function send(text,resume){
 /* ---- Super Admin: the monthly cost cap ---- */
 async function admin(){const box=q('#ak-adm');if(!(window.ME&&ME.role==='super'&&!ME.viewing)){box.innerHTML='';return}
   let a;try{a=await api('/api/admin/assistant')}catch(e){box.innerHTML='';return}
-  box.innerHTML=`<details class="ak-adm"><summary>AI budget (Super Admin): $${a.month_spend_usd.toFixed(2)} used in ${esc(a.month)}${a.monthly_cap_usd?` of $${a.monthly_cap_usd}`:''} · ${a.month_questions} questions${a.key_set?'':' · no API key set'}</summary>
+  box.innerHTML=`<details class="ak-adm"><summary>AI budget (Super Admin): customers $${(a.customers_spend_usd||0).toFixed(2)}${a.monthly_cap_usd?` of $${a.monthly_cap_usd} cap`:''} · all $${a.month_spend_usd.toFixed(2)} in ${esc(a.month)} · ${a.month_questions} questions${a.key_set?'':' · no API key set'}</summary>
     <div class="row">Monthly cap for customers (USD, 0 = none): <input id="ak-cap" type="number" min="0" step="1" value="${a.monthly_cap_usd}"><button class="btn sm" id="ak-cap-s">Save</button></div>
     <div style="margin-top:6px">Model ${esc(a.model)} · effort ${esc(a.effort)}. Per-account switch and daily limit: Users → Access (Ask Claude, AI questions per day).</div></details>`;
   q('#ak-cap-s').onclick=async()=>{try{await api('/api/admin/assistant','POST',{monthly_cap_usd:Number(q('#ak-cap').value)||0});toast('Saved');admin()}catch(e){toast(e.message,true)}}}

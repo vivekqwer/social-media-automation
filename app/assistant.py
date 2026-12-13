@@ -548,9 +548,13 @@ def _usage_row(s, ctx: Ctx, day: str) -> AiUsage:
     return row
 
 
-def month_spend() -> float:
+def month_spend(customers_only: bool = True) -> float:
+    """This month's AI spend. The monthly cap counts only customers' questions (the owner's own never pause them)."""
     with CoreSession() as s:
-        return float(s.query(func.coalesce(func.sum(AiUsage.cost_usd), 0.0)).filter(AiUsage.day.like(_today()[:7] + "%")).scalar() or 0)
+        q = s.query(func.coalesce(func.sum(AiUsage.cost_usd), 0.0)).filter(AiUsage.day.like(_today()[:7] + "%"))
+        if customers_only:
+            q = q.filter(AiUsage.actor == "user")
+        return float(q.scalar() or 0)
 
 
 def used_today(ctx: Ctx) -> int:
@@ -969,6 +973,7 @@ def _admin_view() -> dict:
     by = sorted(({"tenant_id": t, "name": "You (owner)" if t == tenant.OWNER else names.get(t) or f"Account {t}",
                   "questions": int(q or 0), "cost_usd": round(float(c or 0), 4)} for t, q, c in rows), key=lambda r: -r["cost_usd"])
     return {**config(), "month": month, "month_spend_usd": round(sum(r["cost_usd"] for r in by), 4),
+            "customers_spend_usd": round(month_spend(customers_only=True), 4),
             "month_questions": sum(r["questions"] for r in by), "by_account": by[:30], "model": MODEL, "effort": EFFORT,
             "key_set": bool(_api_key()), "available": available(), "prompt_version": PROMPT_VERSION}
 
