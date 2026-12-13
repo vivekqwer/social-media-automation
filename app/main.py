@@ -3060,6 +3060,9 @@ app.router.routes.extend(_longvideo.router().routes)
 from . import films as _films  # noqa: E402  (cinematic food films made by the helper PC: their own addresses)
 
 app.router.routes.extend(_films.router().routes)
+from . import monetization as _monetization  # noqa: E402  (YPP progress, earnings, the rules check: its own addresses)
+
+app.router.routes.extend(_monetization.router.routes)
 from . import plan as _plan  # noqa: E402  (the plan to a last day: forecast card, popularity floor, self-correction)
 
 app.router.routes.extend(_plan.router().routes)

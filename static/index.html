@@ -199,6 +199,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
     <button class="nav" data-p="clips"><i data-ico="film"></i>Clips<span class="count" id="b-review" style="display:none"></span></button>
     <button class="nav" data-p="sources"><i data-ico="rss"></i>Sources</button>
     <button class="nav" data-p="analytics"><i data-ico="chart"></i>Analytics</button>
+    <button class="nav" data-p="monetization"><i data-ico="coin"></i>Monetization</button>
     <button class="nav" data-p="viral"><i data-ico="sparkles"></i>Viral today</button>
     <button class="nav" data-p="ideas"><i data-ico="sparkles"></i>Ideas</button>
     <button class="nav" data-p="alerts"><i data-ico="bell"></i>Alerts<span class="count" id="b-alerts" style="display:none;background:var(--bad)"></span></button>
@@ -288,6 +289,12 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
         <div class="card" style="margin-top:16px"><div class="ch"><div><h3>All videos</h3><p>Every video on your channels, newest first. “New” = views since the last update.</p></div>
           <select id="an-sort" style="width:auto"><option value="date">Newest first</option><option value="views">Most views</option><option value="new">Most new views</option></select></div>
           <div class="tw" id="an-videos"></div></div>
+      </section>
+
+      <section id="p-monetization" class="hide">
+        <div class="page-h"><div><h1>Monetization</h1><div class="desc">How far each channel is from the YouTube Partner Program, measured from YouTube's own numbers. Reaching 100% does not start earning: you apply in YouTube Studio and YouTube reviews it.</div></div><div class="row" style="gap:8px"><a class="btn outline" id="mo-earn" href="/auth/earnings"><i data-ico="coin"></i>Connect earnings</a><button class="btn" id="mo-sync"><i data-ico="refresh"></i>Update now</button></div></div>
+        <div id="mo-chans"></div>
+        <div class="card" style="margin-top:16px"><div class="ch"><div><h3>Rules</h3><p id="mo-rsub">…</p></div></div><div class="cb" id="mo-rules"></div></div>
       </section>
 
       <section id="p-viral" class="hide">
@@ -744,6 +751,7 @@ const P={
  zap:'<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
  image:'<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
  chart:'<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/>',
+ coin:'<circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/>',
  bell:'<path d="M10.27 21a2 2 0 0 0 3.46 0"/><path d="M3.26 15.33A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.67C19.41 13.96 18 12.5 18 8A6 6 0 0 0 6 8c0 4.5-1.41 5.96-2.74 7.33"/>'
 };
 const ico=(n,c='')=>`<svg class="ico ${c}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${P[n]||''}</svg>`;
@@ -775,14 +783,14 @@ async function once(fn,btn){if(LOCK){toast('Still working on the previous action
 const empty=(icon,title,sub,action='')=>`<div class="empty"><div class="ei">${ico(icon,'lg')}</div><b>${title}</b><span class="sm">${sub||''}</span>${action}</div>`;
 const skel=(n=3)=>Array.from({length:n},()=>'<div class="sk" style="height:54px;margin-bottom:10px"></div>').join('');
 
-const TITLES={none:'Nothing switched on',start:'Get started',users:'Users',guide:'Setup guide',viral:'Viral today',dashboard:'Dashboard',clips:'Clips',sources:'Sources',analytics:'Analytics',ideas:'Ideas',alerts:'Alerts',settings:'My channels'};
+const TITLES={none:'Nothing switched on',start:'Get started',users:'Users',guide:'Setup guide',viral:'Viral today',dashboard:'Dashboard',clips:'Clips',sources:'Sources',analytics:'Analytics',monetization:'Monetization',ideas:'Ideas',alerts:'Alerts',settings:'My channels'};
 function go(p){
   if(window.OBLOCK&&p!=='start'){p='start';if(!window.OBSRC)toast('Finish “Get started” first — the rest opens when the setup is done');window.OBSRC=false}
   if(!pageOn(p))p=firstPage();
   $$('main section').forEach(s=>s.classList.toggle('hide',s.id!=='p-'+p));
   $$('.nav[data-p]').forEach(n=>n.classList.toggle('on',n.dataset.p===p));
   $('#crumb').textContent=TITLES[p]||p;$('#sb').classList.remove('on');$('#sb-scrim').classList.remove('on');
-  clearInterval(ANPOLL);const L={dashboard:loadDash,clips:loadClips,sources:loadSources,settings:loadDests,alerts:loadAlerts,analytics:loadAnalytics,ideas:loadIdeas,viral:loadViral,guide:loadGuide,users:loadUsers,start:loadStart}[p];if(L)Promise.resolve().then(L).catch(fail);
+  clearInterval(ANPOLL);const L={dashboard:loadDash,clips:loadClips,sources:loadSources,settings:loadDests,alerts:loadAlerts,analytics:loadAnalytics,monetization:loadMoney,ideas:loadIdeas,viral:loadViral,guide:loadGuide,users:loadUsers,start:loadStart}[p];if(L)Promise.resolve().then(L).catch(fail);
 }
 $$('.nav[data-p]').forEach(n=>n.onclick=()=>go(n.dataset.p));
 $('#logout').onclick=async()=>{try{await fetch('/api/logout',{method:'POST'})}catch(e){}location.href='/login'};
@@ -853,6 +861,49 @@ async function loadAnalytics(){
 $('#an-sort').onchange=renderAnalytics;
 $('#an-report').onclick=()=>once(async()=>{const r=await api('/api/reports/weekly','POST');window.open('/api/reports/'+r.file,'_blank');toast('Report made — also sent to Telegram if connected')},$('#an-report'));
 $('#an-sync').onclick=()=>once(async()=>{const r=await api('/api/analytics/sync','POST');AN=r;renderAnalytics();toast(r.errors&&r.errors.length?'Some channels could not be read: '+r.errors[0]:'Updated from YouTube',!!(r.errors&&r.errors.length))},$('#an-sync'));
+// ---------- Monetization (app/monetization.py): YPP progress per channel, the apply checklist, earnings after approval ----------
+let MO=null;
+const MOST={not_applied:'Not applied',applied:'Applied — waiting for YouTube',approved:'Approved',rejected:'Rejected'};
+function moBar(pct){return `<div class="bar" style="width:100%;height:9px"><i style="width:${Math.max(0,Math.min(100,pct))}%;${pct>=100?'background:var(--ok)':''}"></i></div>`}
+function moCond(c){const v=c.value==null?'—':num(c.value);
+  return `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><div class="row" style="justify-content:space-between;gap:8px"><b>${esc(c.label)}</b><span><b>${v}</b> / ${num(c.target)} · ${c.pct}%</span></div>${moBar(c.pct)}
+  <div class="sm mut" style="margin-top:4px">${esc(c.eta)}${c.note?' · '+esc(c.note):''}</div>${c.pct<100?`<div class="sm" style="margin-top:2px">What to do: ${esc(c.todo)}</div>`:''}</div>`}
+function moTier(t){
+  const req=t.required.map(moCond).join('');
+  const paths=t.paths.length?`<div class="sm mut" style="margin-top:10px">${t.paths.length>1?'And one of these:':'And:'}</div>`+t.paths.map((p,i)=>`<div style="padding-left:10px;border-left:3px solid ${t.path_pct[i]>=100?'var(--ok)':'var(--border)'};margin-top:6px">${i?'<div class="sm mut">— or —</div>':''}${p.map(moCond).join('')}</div>`).join(''):'';
+  return `<div class="kwbox" style="margin-top:12px"><div class="row" style="justify-content:space-between"><b>${esc(t.name)}</b><b style="color:${t.eligible?'var(--ok)':'inherit'}">${t.pct}%</b></div>${moBar(t.pct)}${t.note?`<div class="sm mut">${esc(t.note)}</div>`:''}${req}${paths}</div>`}
+function moMoney(e,cur){const f=x=>x==null?'—':(cur==='INR'?inr(x):x.toFixed(2)+' '+esc(cur));
+  if(!e.scope)return `<div class="sm mut" style="margin-top:12px">Earnings: not connected. After YouTube approves the channel, use <b>Connect earnings</b> (sign in with this channel and allow “view monetary reports”). No numbers are shown without it.</div>`;
+  if(!e.fetched_at)return `<div class="sm mut" style="margin-top:12px">Earnings: connected — ${e.status==='ok'||e.status==='waiting'?'the first numbers come with the next update.':'YouTube said: '+esc(e.status)+' (a channel that is not in the Partner Program has no revenue reports).'}</div>`;
+  return `<div style="margin-top:14px"><b>Estimated earnings</b> <span class="sm mut">(YouTube's estimate, added 1-2 days late; last day with data: ${esc(e.last_day||'—')})</span>
+   <div class="row" style="gap:18px;margin:8px 0"><div>Today so far<br><b>${e.today==null?'not yet':f(e.today)}</b></div><div>Yesterday<br><b>${e.yesterday==null?'not yet':f(e.yesterday)}</b></div><div>This month<br><b>${f(e.month)}</b></div></div>
+   ${e.videos&&e.videos.length?`<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Video (last 28 days)</th><th style="text-align:right">Views</th><th style="text-align:right">Earned</th></tr></thead><tbody>${e.videos.map(v=>`<tr><td><a href="https://youtu.be/${esc(v.video_id)}" target="_blank" rel="noopener">${esc(v.title||v.video_id)}</a></td><td style="text-align:right">${num(v.views)}</td><td style="text-align:right">${f(v.revenue)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="sm mut">No video earned anything in the last 28 days yet.</div>'}</div>`}
+function renderMoney(){
+  const r=MO.rules;
+  $('#mo-chans').innerHTML=MO.channels.length?MO.channels.map(c=>{
+    const ready=c.eligible;
+    const steps=`<div class="alert" style="margin-top:12px;display:block">${ico('check')} <b>Eligible: apply now.</b> The numbers are reached as far as the app can measure (YouTube Studio → Earn shows the exact ones).
+      <ol style="margin:8px 0 0 18px"><li>Open <a href="${esc(MO.studio_url)}" target="_blank" rel="noopener">YouTube Studio</a> → Earn → Apply (accept the terms, link AdSense).</li><li>YouTube reviews the channel — ${esc(r.review||'usually a few weeks')}.</li><li>Approved: ads and the other features switch on; earnings show here after <b>Connect earnings</b>.</li></ol>
+      <div class="sm" style="margin-top:6px">Reaching 100% does not start earning by itself, and YouTube can say no.</div></div>`;
+    return `<div class="card" style="margin-bottom:16px"><div class="ch"><div><h3>${esc(c.name)}</h3><p>${c.analytics_at?'Analytics read '+when(c.analytics_at):'Analytics not read yet'} · Status: <b>${esc(MOST[c.status]||c.status)}</b>${c.status_at?' (since '+esc(c.status_at)+')':''}</p></div>
+      <select data-most="${c.id}" style="width:auto">${MO.statuses.map(s=>`<option value="${s}"${s===c.status?' selected':''}>${esc(MOST[s])}</option>`).join('')}</select></div>
+      <div class="cb">${ready&&c.status!=='approved'?steps:''}${c.tiers.map(moTier).join('')}
+      <details style="margin-top:12px"><summary class="sm"><b>Other conditions</b> (the app cannot check these — YouTube Studio does)</summary><ul class="sm" style="margin:6px 0 0 18px">${r.conditions.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></details>
+      ${moMoney(c.earnings,c.earnings.currency||'INR')}</div></div>`}).join('')
+    :`<div class="card"><div class="cb">${empty('youtube','No channel connected','Connect a channel in My channels first.')}</div></div>`;
+  $$('[data-most]').forEach(el=>el.onchange=()=>once(async()=>{MO=await api('/api/monetization/status','POST',{dest_id:+el.dataset.most,status:el.value});renderMoney();toast('Status saved')}));
+  const lc=r.last_check;
+  $('#mo-rsub').innerHTML=`From <a href="${esc(r.source)}" target="_blank" rel="noopener">YouTube's help page</a>. Rules updated on <b>${esc(r.updated_at||'—')}</b>${lc?' · last weekly check '+when(lc.at)+': '+esc(lc.result==='same'?'no change':lc.result==='updated'?'updated':'could not read it for sure — nothing changed'):''}.`;
+  $('#mo-rules').innerHTML=r.tiers.map(t=>`<div class="sm" style="margin-bottom:6px"><b>${esc(t.name)}</b>${t.active===false?' <span class="mut">(not used: '+esc(t.note||'switched off')+')</span>':''}: ${t.required.map(c=>num(c.target)+' '+esc(c.metric.replace(/_/g,' '))).join(' + ')}${t.paths.length?' + one of: '+t.paths.map(p=>p.map(c=>num(c.target)+' '+esc(c.metric.replace(/_/g,' '))).join(' + ')).join(' / '):''}</div>`).join('')
+    +(r.history.length?`<div class="sm mut">Earlier versions kept: ${r.history.map(h=>esc((h.at||'').slice(0,10))+' ('+esc(h.why||'')+')').join(', ')}</div>`:'')
+    +(MO.is_super?`<details style="margin-top:10px"><summary class="sm"><b>Edit the rules (Super Admin)</b></summary><textarea id="mo-json" rows="14" style="width:100%;font-family:monospace;font-size:12px;margin-top:6px">${esc(MO.rules_json||'')}</textarea>
+      <div class="row" style="gap:8px;margin-top:6px"><button class="btn sm" id="mo-save">Save rules</button><button class="btn outline sm" id="mo-check">Check YouTube's page now</button></div></details>`:'');
+  if(MO.is_super){$('#mo-save').onclick=()=>once(async()=>{MO=await api('/api/admin/monetization/rules','POST',{rules:$('#mo-json').value});renderMoney();toast('Rules saved (the old version is kept)')},$('#mo-save'));
+    $('#mo-check').onclick=()=>once(async()=>{const x=await api('/api/admin/monetization/check','POST');MO=x;renderMoney();toast('Check: '+x.check.result+(x.check.why?' — '+x.check.why:''),x.check.result==='uncertain')},$('#mo-check'))}
+}
+async function loadMoney(){if(!MO)$('#mo-chans').innerHTML=skel(2);MO=await api('/api/monetization');renderMoney()}
+$('#mo-sync').onclick=()=>once(async()=>{MO=await api('/api/monetization/refresh','POST');renderMoney();toast(MO.refreshed?'Updated from YouTube':'Updated a few minutes ago — try again later')},$('#mo-sync'));
+$('#mo-earn').onclick=()=>localStorage.setItem('yppEarn','1');
 function ideaRow(v,extra){return `<tr><td><a href="https://youtu.be/${esc(v.video_id)}" target="_blank" rel="noopener" class="row" style="gap:10px;flex-wrap:nowrap;color:inherit;text-decoration:none"><img src="https://i.ytimg.com/vi/${esc(v.video_id)}/default.jpg" style="width:64px;border-radius:6px" alt=""><span>${esc(v.title)}</span></a></td><td class="mut sm">${esc(v.channel||'')}</td>${extra}<td style="text-align:right"><button class="btn outline sm" data-topic="${esc(v.title)}">Add as topic</button></td></tr>`}
 // ---------- Ideas -> What works (app/learn.py): what the channel's numbers say, and auto-tune ----------
 let WW=null;
@@ -2297,7 +2348,7 @@ async function loadMe(){
 }
 /* ---------- access control (customers): what the administrator switched off is hidden. The server refuses it anyway. ---------- */
 function can(k){return !(ME&&ME.access&&ME.access.perms&&ME.access.perms[k]===false)}
-const NAVPAGES=['dashboard','clips','sources','analytics','viral','ideas','alerts','settings','guide'];
+const NAVPAGES=['dashboard','clips','sources','analytics','monetization','viral','ideas','alerts','settings','guide'];
 function pageOn(p){return !NAVPAGES.includes(p)||can('page.'+p)}
 function firstPage(){return NAVPAGES.find(pageOn)||'none'}
 const PERM_HIDE={'page.quick':'#top-quick,#nav-quick',
@@ -2610,6 +2661,7 @@ loadMe();
       else{window.GUIDEOPEN='youtube';go('guide');toast('The channel was not connected: '+msg+' — see step “YouTube channel connected” for what to do',true)}});return}
   if(q.has('gmail_error')){window.GUIDEOPEN='gmail';go('guide');setTimeout(()=>toast('Gmail was not connected: '+q.get('gmail_error')+' — see step “Gmail connected”',true),400);return}
   if(q.has('gmail')){go('settings');setTimeout(()=>toast('Gmail connected'),400);return}
+  if(localStorage.getItem('yppEarn')){localStorage.removeItem('yppEarn');go('monetization');setTimeout(()=>toast('Connected again — earnings appear after the next update (YouTube adds them 1-2 days later)'),400);return}
   window.JUSTCONNECTED=q.get('new')==='1'?+q.get('connected'):null;go('settings');
   setTimeout(()=>toast(q.get('new')==='1'?'Channel connected':'Channel reconnected — its login is fresh again'),400)})();
 setInterval(()=>{if(!$('#p-dashboard').classList.contains('hide')&&!CUR)loadDash().catch(()=>{})},30000);

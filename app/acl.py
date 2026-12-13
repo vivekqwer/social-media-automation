@@ -46,6 +46,7 @@ PERMS = [
     ("page.clips", "pages", "Clips page", True),
     ("page.sources", "pages", "Sources page", True),
     ("page.analytics", "pages", "Analytics page", True),
+    ("page.monetization", "pages", "Monetization page (YouTube Partner Program progress, earnings after approval)", True),
     ("page.viral", "pages", "Viral today page", True),
     ("page.ideas", "pages", "Ideas page", True),
     ("page.alerts", "pages", "Alerts page", True),
@@ -127,7 +128,7 @@ PERMS = [
 ]
 LABEL = {k: label for k, _g, label, _d in PERMS}
 DEFAULT = {k: d for k, _g, _l, d in PERMS}
-PAGES = ["dashboard", "clips", "sources", "analytics", "viral", "ideas", "alerts", "settings", "guide"]  # nav order
+PAGES = ["dashboard", "clips", "sources", "analytics", "monetization", "viral", "ideas", "alerts", "settings", "guide"]  # nav order
 SOURCE_KIND = {"topic": "source.topic", "channel": "source.channel", "trending": "source.trending", "reel": "source.reel",
                "viral": "source.viral"}
 
@@ -242,7 +243,9 @@ ROUTES = [
     ("DELETE", "/api/admin/promo/{pid}", SUPER, "Deleted a promo Reel"),
     ("POST", "/api/admin/promo/{pid}/retry", SUPER, "Tried a promo Reel again"),
     ("GET", "/promo-media/{pid}/{exp}/{sig}.mp4", ANYONE, None),  # signed, short-lived link for Instagram
-    ("POST", "/api/admin/workers/{wid}/central", SUPER, None),  # a helper of the owner's copy serves every account
+    ("POST", "/api/admin/workers/{wid}/central", SUPER, None),
+    ("POST", "/api/admin/monetization/rules", SUPER, None),  # the YPP rules JSON, by hand (app/monetization.py)
+    ("POST", "/api/admin/monetization/check", SUPER, None),  # read YouTube's help page now  # a helper of the owner's copy serves every account
     # --- pages: what each one reads
     ("GET", "/api/overview", SIGNED, None),  # counts and channel list every page needs
     ("GET", "/api/stats", SIGNED, None),
@@ -256,6 +259,10 @@ ROUTES = [
     ("GET", "/api/thumb-tests", "page.analytics", None),  # thumbnail A/B tests: which one won
     ("GET", "/api/reports/{name}", "page.analytics", None),
     ("POST", "/api/reports/weekly", "page.analytics", "Made a weekly report"),
+    ("GET", "/api/monetization", "page.monetization", None),  # YPP progress per channel, earnings (app/monetization.py)
+    ("POST", "/api/monetization/refresh", "page.monetization", None),
+    ("POST", "/api/monetization/status", "page.monetization", "Changed the monetization status"),
+    ("GET", "/auth/earnings", inside("page.monetization"), None),  # Google sign-in with the earnings scope
     ("GET", "/api/viral", "page.viral", None),
     ("POST", "/api/viral/refresh", "page.viral", None),
     ("GET", "/api/ideas", "page.ideas", None),

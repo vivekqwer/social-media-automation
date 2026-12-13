@@ -19,6 +19,8 @@ from .db import Destination, SessionLocal, get_setting, main_destination, set_se
 EMAIL_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email"]
 ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"  # watch time, traffic sources, countries
 COMMENT_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"  # post the first comment under each new video
+# earnings (estimatedRevenue): asked for only by Monetization → "Connect earnings", never by the usual Connect
+MONETARY_SCOPE = "https://www.googleapis.com/auth/yt-analytics-monetary.readonly"
 # New connections ask for all of these. A stored login keeps the scopes it was made with (a refresh asks for exactly
 # those), so older channels go on uploading; they only skip what needs a newer scope until they are connected again.
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly",
@@ -64,9 +66,9 @@ def _flow(scopes: list | None = None) -> Flow:
     return Flow.from_client_config(cfg, scopes=scopes or SCOPES, redirect_uri=REDIRECT, autogenerate_code_verifier=False)
 
 
-def login_url() -> str:
-    # select_account lets the user pick a different Google account/channel each time
-    url, state = _flow().authorization_url(
+def login_url(extra: list | None = None) -> str:
+    # select_account lets the user pick a different Google account/channel each time; extra = more scopes (earnings)
+    url, state = _flow(SCOPES + [x for x in (extra or []) if x not in SCOPES]).authorization_url(
         access_type="offline", prompt="consent select_account", include_granted_scopes="true"
     )
     set_setting("oauth_state", state)
@@ -200,6 +202,14 @@ class NeedsReconnect(Exception):
 def analytics_client(dest_id: int):
     creds = _creds(dest_id)
     if creds.scopes is not None and ANALYTICS_SCOPE not in creds.scopes:
+        raise NeedsReconnect()
+    return build("youtubeAnalytics", "v2", credentials=creds, cache_discovery=False)
+
+
+def monetary_client(dest_id: int):
+    """YouTube Analytics with the earnings scope (only channels connected through Monetization → Connect earnings)."""
+    creds = _creds(dest_id)
+    if creds.scopes is None or MONETARY_SCOPE not in creds.scopes:
         raise NeedsReconnect()
     return build("youtubeAnalytics", "v2", credentials=creds, cache_discovery=False)
 

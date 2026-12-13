@@ -617,6 +617,8 @@ def start():
     #   bot_requeue          no switch: clips that failed on YouTube's bot check come back, a few at a time (app/botpause.py)
     #   plan_due             "Popular videos only" (the floor's daily step) and "Plan fixes a shortfall by itself" (+ the
     #                        account's own on/off on the Plan card); both checked inside plan.due
+    #   monetization daily   "Monetization page": YPP progress from Analytics, earnings (extra scope), one note per tier reached
+    #   ypp rules            no switch, owner's copy once: YouTube's YPP help page read weekly (app/monetization.py)
     #   long_due             "Long videos" (and the account's own on/off in My channels; the upload also waits while it is off)
     #   strike_mails         sending the request needs "Strike responder" too (strikes.send_due); reading YouTube's notices
     #                        and the creators' answers stays with "Permission mails to creators"
@@ -725,6 +727,17 @@ def start():
     from .threads import post_due as threads_due
     add(when_on("meta.use", threads_due), "interval", minutes=10, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=8))  # the same Shorts on Threads (8 a day max)
+    from .monetization import daily_due as ypp_daily, rules_due as ypp_rules  # Analytics API only: no Data API units
+    add(when_on("page.monetization", ypp_daily), "interval", hours=3, max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=13))  # acts once a day per account
+
+    def ypp_rules_owner():  # the rules are shared: read in the owner's copy only (acts once a week)
+        from . import tenant
+
+        with tenant.use(tenant.OWNER):
+            ypp_rules()
+    sch.add_job(ypp_rules_owner, "interval", hours=12, max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc) + timedelta(minutes=21))
     from .pcfolder import due as pc_due
     add(when_on("clips.pc_folder", pc_due), "interval", minutes=2, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=4))  # PC-folder videos: ask for files, move missed times
