@@ -217,6 +217,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:50
       <button class="btn ghost icon burger" id="burger"><i data-ico="menu"></i></button>
       <div class="crumb"><span id="brand-crumb">Raji Studio</span><span>/</span><b id="crumb">Dashboard</b></div>
       <div class="sp"></div>
+      <button class="btn outline sm hide" id="top-ask" aria-haspopup="dialog" aria-controls="ask-drawer" title="Ask Claude about your dashboard data">✨ Ask Claude</button>
       <button class="btn brand sm" id="top-quick"><i data-ico="zap"></i>Quick upload</button>
       <button class="btn outline sm" id="top-new"><i data-ico="scissors"></i>New clip</button>
       <button class="btn sm" id="top-add"><i data-ico="plus"></i>Add source</button>
@@ -2669,5 +2670,6 @@ loadMe();
   setTimeout(()=>toast(q.get('new')==='1'?'Channel connected':'Channel reconnected — its login is fresh again'),400)})();
 setInterval(()=>{if(!$('#p-dashboard').classList.contains('hide')&&!CUR)loadDash().catch(()=>{})},30000);
 </script>
+<script src="/assistant.js" defer></script><!-- Ask Claude drawer (app/assistant.py) -->
 </body>
 </html>
