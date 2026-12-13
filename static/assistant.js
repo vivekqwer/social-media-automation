@@ -94,7 +94,7 @@ function build(){
     <div class="ak-sr" aria-live="polite" id="ak-live"></div>
     <div class="ak-f">
       <div id="ak-ctx"></div>
-      <div class="ak-in"><textarea id="ak-q" rows="1" maxlength="${MAXQ}" placeholder="Ask about your uploads, sources, views…" aria-label="Your question"></textarea>
+      <div class="ak-in"><textarea id="ak-q" rows="1" maxlength="${MAXQ}" placeholder="Ask about your uploads, views…" aria-label="Your question"></textarea>
         <button class="btn brand sm" id="ak-send" style="height:40px">Send</button><button class="btn outline sm hide" id="ak-stop" style="height:40px">Stop</button></div>
       <div class="ak-meta"><span id="ak-left"></span><span id="ak-count">0 / ${MAXQ}</span></div>
       <div id="ak-adm"></div>
@@ -144,7 +144,7 @@ async function load(id){
   c.messages.forEach(m=>{if(m.role==='user'){b.append(userBubble(m.text));S.lastQ=m.text}else{const a=answerBox();fill(a,m.text,m.blocks,m.sources);finishBox(a,{message_id:m.id,stop_reason:m.stop_reason,can_continue:m.stop_reason==='max_tokens',feedback:m.feedback},S.lastQ)}});
   scroll()}
 function userBubble(t){const d=document.createElement('div');d.className='ak-u';d.textContent=t;return d}
-function answerBox(){const a=E(`<div class="ak-a"><div class="ak-st"><span class="ak-dot"></span><span>Looking up the data…</span></div><div class="ak-blocks"></div><div class="ak-md"></div><div class="ak-srcs"></div><div class="ak-act"></div></div>`);a._text='';a._src=[];a._blocks=[];return a}
+function answerBox(){const a=E(`<div class="ak-a"><div class="ak-st"><span class="ak-dot"></span><span>Looking up the data…</span></div><div class="ak-md"></div><div class="ak-blocks"></div><div class="ak-srcs"></div><div class="ak-act"></div></div>`);a._text='';a._src=[];a._blocks=[];return a}
 function fill(a,text,blocks,src){a._text=text||'';a._blocks=blocks||[];a._src=src||[];
   a.querySelector('.ak-md').innerHTML=md(a._text);a.querySelector('.ak-blocks').innerHTML=a._blocks.map(table).join('');a.querySelector('.ak-srcs').innerHTML=srcChips(a._src)}
 function status(a,t){const s=a.querySelector('.ak-st');if(!s)return;if(t){s.lastChild.textContent=t;s.style.display=''}else s.style.display='none'}
