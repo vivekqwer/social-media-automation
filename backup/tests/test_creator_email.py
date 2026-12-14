@@ -360,7 +360,7 @@ with TestClient(main.app, raise_server_exceptions=False) as owner, TestClient(ma
         s.query(Setting).filter(Setting.key.in_([permissions.AUTO_KEY, permissions.SINCE_KEY])).delete(synchronize_session=False); s.commit()
     ok(permissions.migrate_auto_send() == "1" and permissions.auto_on() and get_setting(permissions.SINCE_KEY),
        "migration: owner's Gmail connected -> switch ON, from now on only")
-    permissions.save_auto(False)
+    permissions.save_auto(False, False)  # sections 4-8: found addresses wait for Confirm (section 9 covers ON)
     ok(permissions.migrate_auto_send() == "0", "migration never changes a choice already made")
     with tenant.use(t1):
         ok(not permissions.auto_on() and get_setting(permissions.AUTO_KEY) is None, "customers start OFF")
@@ -656,3 +656,43 @@ with TestClient(main.app, raise_server_exceptions=False) as owner, TestClient(ma
     ok('id="pm-auto"' in html and "Send permission mails by themselves" in html, "page: the switch")
     ok("loadPerms().catch(()=>{})},45000)" in html and "Replied — needs you" in html, "page: the inbox updates by itself")
     ok("please confirm" in html and "data-pmconfirm" in html and "Paused — reconnect Gmail" in html, "[review] page: Confirm button and pause note")
+
+    # ============================================================ 9. found addresses by themselves + owner told (2026-12-14)
+    with tenant.use(tenant.OWNER):
+        permissions.save_auto(True, False); set_setting(permissions.LAST_KEY, ""); told.clear(); n0 = len(SENT)
+        put([creator("X1", "Xavi Foods", email="xavi@xavifoods.in", email_trust="check", email_from="their website")])
+        ok(permissions.auto_block(L()["X1"]) and permissions.auto_send_due() is None and len(SENT) == n0,
+           "found-address switch OFF: an address from videos / website still waits for the owner")
+        r = owner.post("/api/settings/perm-auto", json={"auto": True, "found": True})
+        ok(r.status_code == 200 and r.json().get("found") is True and permissions.found_on(), "the switch turns on from the page")
+        ok(permissions.auto_block(L()["X1"]) is None, "found-address switch ON: it may go out by itself")
+        ok(permissions.auto_send_due() == "X1" and len(SENT) == n0 + 1 and L()["X1"].get("mailed"), "... and it goes out by itself")
+        ok(any("Permission mail sent by itself" in t and "Xavi Foods" in t and "xavi@xavifoods.in" in t for _, t, _ in told),
+           "the owner is told after a mail went out by itself")
+        ok(not permissions._grant_trusted(L()["X1"]), "a yes from a found address is still never acted on by itself")
+        told.clear()
+        put([creator("X2", "Hand Sent", email="hand@x2.in")])
+        owner.post("/api/permissions/X2/send")
+        ok(not any("Permission mail sent" in t for _, t, _ in told), "a mail the owner sent by pressing Send is not announced again")
+        r = owner.post("/api/settings/perm-auto", json={"auto": True})
+        ok(permissions.found_on(), "saving only the main switch keeps the found-address choice")
+        permissions._pause("test pause"); owner.post("/api/settings/perm-auto", json={"auto": False})
+        set_setting(permissions.AUTO_KEY, "1"); since = get_setting(permissions.SINCE_KEY)
+        r = owner.post("/api/settings/perm-auto", json={"found": False})
+        ok(r.status_code == 200 and not permissions.found_on() and permissions.auto_on(),
+           "[review] the found-address box alone never changes the main switch")
+        set_setting(permissions.PAUSE_KEY, json.dumps({"at": "x", "why": "test pause"}))
+        owner.post("/api/settings/perm-auto", json={"found": True})
+        ok(permissions.paused() and get_setting(permissions.SINCE_KEY) == since,
+           "[review] ... and never lifts a pause or moves the start")
+        set_setting(permissions.PAUSE_KEY, "")
+        with SessionLocal() as s:
+            s.query(Setting).filter(Setting.key == permissions.FOUND_KEY).delete(synchronize_session=False); s.commit()
+        permissions.migrate_auto_send()
+        ok(permissions.found_on(), "start-up: the owner's copy gets the found-address switch ON once")
+        set_setting(permissions.FOUND_KEY, "0"); permissions.migrate_auto_send()
+        ok(not permissions.found_on(), "... a choice the owner made later is never changed")
+    with tenant.use(t1):
+        ok(not permissions.found_on(), "customers start with the found-address switch OFF")
+    ok("perm_auto_found" in backup.PROTECTED, "a restore never changes the found-address switch")
+    ok('id="pm-found"' in html, "page: the found-address switch")

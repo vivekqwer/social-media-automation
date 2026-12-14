@@ -3801,7 +3801,8 @@ def perm_find_email(cid: str):
 
 
 class PermAutoIn(BaseModel):
-    auto: bool
+    auto: bool | None = None  # None: only `found` changes
+    found: bool | None = None  # also addresses found in their videos / on their website
 
 
 @app.get("/api/settings/perm-auto")
@@ -3819,7 +3820,7 @@ def perm_auto_set(body: PermAutoIn):
     if body.auto:  # switching it OFF is always possible
         acl.need("permissions.auto")
         acl.need("gmail.send")
-    return permissions.save_auto(body.auto)
+    return permissions.save_auto(body.auto, body.found)
 
 
 @app.post("/api/ai/setup")

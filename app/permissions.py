@@ -512,6 +512,7 @@ def email_round():
 # ---------------------------------------------------------------- sending by itself (the account's switch)
 AUTO_KEY = "perm_auto_send"  # "1" on, "0" / missing off (customers start OFF)
 SINCE_KEY = "perm_auto_since"  # only creators added after the switch went on are mailed by themselves
+FOUND_KEY = "perm_auto_found"  # "1": addresses found in their videos / on their website go out by themselves too
 PAUSE_KEY = "perm_auto_paused"  # {"at", "why"}: Gmail sign-in failed or a send may have gone out -> paused
 LAST_KEY = "perm_mail_last"  # when the last permission mail went out (by hand or by itself)
 MAIL_LOG = "perm_mail_log"  # [{at, cid, name, email, by}] (newest 200)
@@ -523,6 +524,12 @@ _auto_locks: dict[int, threading.Lock] = {}
 
 def auto_on() -> bool:
     return get_setting(AUTO_KEY) == "1"
+
+
+def found_on() -> bool:
+    """The account also lets addresses found in a creator's videos or on their own website go out by themselves
+    (customers start OFF). A yes from such an address is still never acted on by itself (_grant_trusted)."""
+    return get_setting(FOUND_KEY) == "1"
 
 
 def paused() -> dict | None:
@@ -550,7 +557,12 @@ def _pause(why: str):
         pass
 
 
-def save_auto(on: bool) -> dict:
+def save_auto(on: bool | None, found: bool | None = None) -> dict:
+    """on None = only the found-address choice changes (the main switch, its start and a pause stay as they are)."""
+    if found is not None:
+        set_setting(FOUND_KEY, "1" if found else "0")
+    if on is None:
+        return auto_public()
     was = auto_on()
     set_setting(AUTO_KEY, "1" if on else "0")
     if on:
@@ -571,7 +583,7 @@ def auto_public() -> dict:
     return {"auto": auto_on(), "gmail": gmail.connected_email() or "", "allowed": allowed, "per_day": gmail.MAX_PER_DAY,
             "sent_today": gmail._sent_today(), "spread_hours": int(SPREAD.total_seconds() // 3600),
             "next_at": ((last + SPREAD).isoformat() + "Z") if last and last + SPREAD > utcnow() else None,
-            "since": get_setting(SINCE_KEY) or None, "paused": p["why"] if p else "",
+            "since": get_setting(SINCE_KEY) or None, "paused": p["why"] if p else "", "found": found_on(),
             "note": "" if allowed else acl.message(off)}
 
 
@@ -590,6 +602,8 @@ def migrate_auto_send() -> str:
                 set_setting(SINCE_KEY, _now_iso())
             log.info("permission mails by themselves: %s for the owner (Gmail %s)", "ON" if cur == "1" else "OFF",
                      "connected" if cur == "1" else "not connected")
+        if get_setting(FOUND_KEY) is None:  # the owner asked (2026-12-14): found addresses go out by themselves too
+            set_setting(FOUND_KEY, "1")
         return cur
 
 
@@ -615,7 +629,7 @@ def auto_block(c: dict, d: dict | None = None) -> str | None:
         return "no address yet"
     if not EMAIL_RE.match(em) or ce.reject_reason(em):
         return "this address cannot be used"
-    if c.get("email_trust") not in TRUST_AUTO:
+    if c.get("email_trust") not in TRUST_AUTO and not (c.get("email_trust") == "check" and found_on()):
         return "found in their videos or on a website (or not clearly theirs) — confirm it, or press Send yourself"
     since = _ts(get_setting(SINCE_KEY))
     added = _ts(c.get("added_at"))
@@ -916,7 +930,25 @@ def send_mail(cid: str, by: str = "hand") -> dict:
         _activity("gmail.send", f"Sent a permission mail to {c.get('name')} ({c.get('email')})"
                   + (" by itself" if by == "auto" else " (queued earlier)" if by == "later" else ""),
                   "system" if by in ("auto", "later") else "user")
+    if by in ("auto", "later"):
+        _tell_sent(c, by)
     return c
+
+
+def _tell_sent(c: dict, by: str):
+    """Tell the account's owner that a mail went out without a press (Telegram, phone app, or their own Gmail)."""
+    try:
+        from . import gmail
+        from .telegram import esc, notify
+
+        how = "by itself" if by == "auto" else "(you queued it earlier)"
+        notify(f"📧 <b>Permission mail sent {how}</b> to {esc(c.get('name') or '')} ({esc(c.get('email') or '')})\n"
+               f"Their video: {esc((c.get('video_title') or '')[:80])}\n"
+               f"Address from: {esc(c.get('email_from') or '')}\n"
+               f"Today: {gmail._sent_today()} of {gmail.MAX_PER_DAY}. Their reply is read by itself; anything that "
+               "is not a plain yes comes to you.")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------- replies
