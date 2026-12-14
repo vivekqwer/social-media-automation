@@ -59,6 +59,7 @@ PROTECTED = {"admin_pw", "admin_emails", "session_gen", "reset_state", "oauth_st
              # sending permission mails by itself: an older backup must never switch it back on, move its start or lift a pause
              "perm_auto_send", "perm_auto_found", "perm_auto_since", "perm_auto_paused", "perm_mail_last"}
 PROTECTED |= {"signup"}  # Super Admin: how new accounts start (approval, free trial)
+PROTECTED |= {"one_per_source"}  # one Short per source video: the owner's choice is kept on restore
 PROTECTED_PREFIX = ("quota", "gmail_sent:", "gmail_owner:", "gmail_owner_wd:", "strike_sent:", "wa_sent:")
 
 

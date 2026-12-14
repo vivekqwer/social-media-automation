@@ -325,6 +325,10 @@ def _process_queue():
 
             if not quality.upload_ok(s, c, p):  # the quality check, last gate: no real content -> never uploaded
                 continue
+            from . import onesource
+
+            if not onesource.upload_ok(s, c, p):  # one Short per source video: its video is already on the channel
+                continue
             if isinstance(c.kw, dict) and c.kw.get("long"):  # a long video (app/longvideo.py): its switch, and no
                 from . import longvideo  # creator in it blocked since it was made (then it is made again without them)
 
@@ -747,6 +751,9 @@ def start():
     from .socials import backfill_due  # links to the other accounts in old videos' descriptions (20 a day, uploads first)
     add(backfill_due, "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=22))
+    from .onesource import sweep as one_source_sweep  # one Short per source video: extra waiting ones parked (hourly,
+    add(one_source_sweep, "interval", hours=1, max_instances=1, coalesce=True,  # only where it is on; database only)
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=4))
     from .tuneups import pull_forward_due  # posts a day from today: scheduled videos to earlier free slots (uploads first)
     add(pull_forward_due, "interval", hours=1, max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=19))

@@ -87,6 +87,9 @@ async def lifespan(app: FastAPI):
     _perm.migrate_auto_send()  # owner's copy only: ON when the owner's Gmail is already connected (once)
     from . import tuneups as _tune
 
+    from . import onesource as _one
+
+    _one.migrate()  # owner's copy only, once: one Short per source video ON
     _tune.migrate_owner()  # owner's copy only, once each: sources 30/35 s -> 20 s; 2 public posts a day if the budget holds
     sch = scheduler.start()
     yield

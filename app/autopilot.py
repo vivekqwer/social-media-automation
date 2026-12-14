@@ -298,7 +298,15 @@ def _make_clips(s, ch: Channel, p: Project, log: list):
         log.append(f"{p.video_id}: {len(moments) - len(fresh)} moment(s) already clipped for this channel, not made again")
     if not fresh:
         return
-    for m in fresh[:ch.clips_per_video]:
+    n = ch.clips_per_video
+    from . import onesource
+
+    if onesource.on() and not onesource.exempt(Clip(project_id=p.id), p):  # one Short per source video
+        if onesource.made_already(s, p, ch.destination_id):
+            log.append(f"{p.video_id}: another source already made a Short of this video for the channel")
+            return
+        n = 1
+    for m in fresh[:n]:
         full = acl.room_for_clip()  # the account's clips-a-day limit and storage
         if full:
             log.append(f"stopped: {full}")
@@ -731,6 +739,13 @@ def unpark_due(force: int | None = None) -> dict:
             if c.id in mine:
                 continue
             if still_off(s, c, topic_cache):  # parked as off topic for its channel: stays while the niche guard is on
+                continue
+            from . import onesource
+
+            if onesource.shown_elsewhere(s, c):  # one Short per source video: another Short of it is live / waiting
+                c.error = (onesource.NOTE + ": another Short of the same video is already on the channel or waiting, "
+                           "so this one would look like a repeat. Nothing was deleted.")
+                out["duplicates"] += 1
                 continue
             other = same_moment(s, c)
             if other is not None:

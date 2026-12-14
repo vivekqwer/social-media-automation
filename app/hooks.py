@@ -228,13 +228,71 @@ def _nice_phrase(phrase: str, title: str) -> str:
     return " ".join(_case(words, False))
 
 
+# 14 Dec 2026: "Is This The Best Rakesh Ji Ke Ever?" / "... Best Making Indian Ever?" / "... Best Expert Warns Ever?":
+# a search phrase cut in the middle went into a noun template. A topic must not END on a joining word or a describing
+# word, must not START with a doing word, and must not hold a saying / doing verb (then it is a statement).
+_DANGLE = set("""ka ke ki ko se me mein main par pe aur ya wala wale wali waala waale vala vale walla
+    most very more much so too really old new famous biggest big best top real clean special hot cheap tasty
+    indian desi""".split())
+_VERBS = set("""warns warned says said reacts reacted tries tried makes made eats ate shows showed reveals revealed
+    explains explained tells told sells sold cooks cooked visits visited asks asked finds found gets goes is are""".split())
+_ADJ_ONLY = set("""indian bengali gujarati gujrati punjabi marathi maharashtrian south north desi street old new famous
+    biggest best clean special spicy tasty viral""".split())
+
+
+def _tidy(phrase: str) -> str:
+    """The topic without joining / describing words at its end ("Rakesh Ji Ke" -> "Rakesh Ji")."""
+    ws = str(phrase or "").split()
+    while len(ws) > 1 and ws[-1].lower().strip(".,;:!?'\"") in _DANGLE:
+        ws.pop()
+    return " ".join(ws)
+
+
+_OF = ("ka", "ke", "ki")
+_PERSON = set("ji bhai bhaiya bhaiyya aunty auntie uncle didi dada chacha chachi baba bhabhi mausi nani dadi sardar "
+               "seth wale".split())  # "<somebody> ka <dish>": the dish is the topic
+_ING_NOUNS = set("pudding stuffing dumpling dumplings filling topping toppings icing frosting seasoning dressing wedding "
+                 "morning evening building king viking spring string ring".split())
+
+
+def _thing(phrase: str) -> str:
+    """"Rakesh Ji Ke Famous Rajma Chawal" -> "Rajma Chawal": after "ka / ke / ki" comes the thing itself (the dish), which
+    is what a template is about; the describing words in front of it go."""
+    ws = str(phrase or "").split()
+    low = [w.lower() for w in ws]
+    i = max((k for k, w in enumerate(low[:-1]) if w in _OF), default=-1)
+    if i < 1 or low[i - 1] not in _PERSON:  # "Gajar Ka Halwa", "Aloo Ki Tikki" are dish names: kept whole
+        return phrase
+    rest = ws[i + 1:]
+    while len(rest) > 1 and rest[0].lower() in _DANGLE | _ADJ_ONLY:
+        rest.pop(0)
+    return " ".join(rest) if rest and not all(w.lower() in _DANGLE | _ADJ_ONLY for w in rest) else phrase
+
+
+def weak_topic(phrase: str) -> bool:
+    """A phrase that cannot stand as the thing a noun template is about ("Making Indian", "Expert Warns", "Bengali")."""
+    ws = [w.lower().strip(".,;:!?'\"") for w in str(phrase or "").split()]
+    if not ws:
+        return True
+    if any(len(w) > 4 and w.endswith("ing") and w not in _ING_NOUNS for w in ws):  # "Lady Selling Bakhri": a statement
+        return True
+    if any(w in _VERBS for w in ws[1:]):
+        return True
+    return all(w in _ADJ_ONLY or w in _DANGLE for w in ws)
+
+
 def topic_phrase(project: Project, lead: str | None = None, hint: str | None = None) -> tuple[str, str]:
     """(phrase, kind) the title is about: the clip's own hint (typed by the owner) > the keyword plan's lead phrase
     (when short) > the cleaned core topic of the source title."""
     title = str(project.title or "")
     for i, cand in enumerate((hint, lead)):
         cand = " ".join(str(cand or "").split())
-        if not cand or len(cand.split()) > 5 or len(cand) > 40:
+        if i == 1 and cand and _tidy(cand) != cand:  # a search phrase cut in the middle ("rakesh ji ke"): the title says more
+            continue
+        if i == 0:  # the owner's own hint: only a dangling end word goes
+            cand = _tidy(cand)
+        cand = _thing(cand)
+        if not cand or len(cand.split()) > 5 or len(cand) > 40 or weak_topic(cand):
             continue
         ws = [w.lower() for w in cand.split()]
         if len(set(ws)) < len(ws):
@@ -246,6 +304,10 @@ def topic_phrase(project: Project, lead: str | None = None, hint: str | None = N
                 continue
         return _nice_phrase(cand, title), "noun"
     phrase, kind = _core(title, project.channel or "")
+    if phrase and kind == "noun":
+        phrase = _tidy(_thing(phrase))
+        if weak_topic(phrase):  # it is a statement ("Making Indian Most Clean Bread"): {t} first, said whole
+            kind = "sentence"
     if phrase:
         return phrase, kind
     return (" ".join(title.split()[:4])[:40] or "This"), "sentence"
@@ -269,11 +331,13 @@ def sibling_rank(clip: Clip) -> int:
 
 def _shorten(topic: str, n: int) -> str:
     words = topic.split()
+    cut = False
     while len(words) > 2 and len(" ".join(words)) > n:
         words.pop()
+        cut = True
         while len(words) > 1 and words[-1].lower() in _SMALL:
             words.pop()
-    return " ".join(words)
+    return _tidy(" ".join(words)) if cut else " ".join(words)
 
 
 def _frame(tpl: str) -> tuple:
