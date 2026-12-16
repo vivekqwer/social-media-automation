@@ -310,6 +310,15 @@ def still_off(s, c: Clip, cache: dict | None = None) -> bool:
     return bool(p and why_off(cache[c.destination_id], p.title, p.tags, p.channel_url, p.mode))
 
 
+def _hands_off(c: Clip, p: Project | None) -> bool:
+    """Edited by hand, or parked once and brought back by the owner: his choice stays."""
+    from .pcfolder import source_made
+
+    if (c.kw or {}).get("niche_parked"):
+        return True
+    return bool(c.meta_edited) and not source_made(c, p)
+
+
 def preview(s=None, force: bool = False) -> dict:
     """What the guard would do now, per channel, without changing anything."""
     own = s is None
@@ -324,14 +333,14 @@ def preview(s=None, force: bool = False) -> dict:
                    "blocked": get_blocked(d.id)}
             if prof:
                 for c in line:
-                    if c.status not in PARKABLE or (not force and (c.meta_edited or (c.kw or {}).get("niche_parked"))):
-                        continue  # parked once and brought back by the owner: his choice stays
                     p = s.get(Project, c.project_id)
+                    if c.status not in PARKABLE or (not force and _hands_off(c, p)):
+                        continue
                     why = why_off(prof, p.title, p.tags, p.channel_url, p.mode) if p else ""
                     if why:
                         row["off"].append({"clip_id": c.id, "title": c.title, "source": p.title, "creator": p.channel,
                                            "status": c.status, "publish_at": c.publish_at.isoformat() + "Z" if c.publish_at else None,
-                                           "why": why})
+                                           "why": why, "pc": bool(c.pc_item_id)})
                 share = len(row["off"]) / max(1, len(line))
                 row["share"] = round(share, 2)
                 row["blocked_off"] = sum(1 for o in row["off"] if BLOCKED_MARK in o["why"])  # about a blocked word
@@ -412,13 +421,20 @@ def apply(force: bool = False) -> dict:
                 mark = dict((c.kw if c is not None else None) or {})
                 mark["niche_parked"] = utcnow().isoformat() + "Z"  # parked once: if the owner uses it anyway, it stays
                 cond = [Clip.id == o["clip_id"], Clip.status == o["status"], Clip.youtube_id.is_(None)]
-                if not force:
+                if o["pc"]:
+                    note = note.replace("press Render to use it anyway", "Clips → From my PC → Show again, then Approve, uses it anyway")
+                if not force and not o["pc"]:
                     cond.append(Clip.meta_edited.isnot(True))
                 done = s.execute(update(Clip).where(*cond)
                                  .values(status="draft", autoqueue=False, job_lease=None, fetch_since=None,
                                          publish_at=None, error=note, kw=mark))
                 if done.rowcount:
                     res["parked"] += 1
+                    if o["pc"]:
+                        from .pcfolder import set_aside
+
+                        s.refresh(c)
+                        set_aside(s, c, note)
                     log.info("niche guard: parked clip %s (%s)", o["clip_id"], o["source"])
             s.commit()
     if res["parked"]:

@@ -352,6 +352,11 @@ def propose(clip_id: int, extra_keywords: list[str] | None = None, hint: str | N
     return meta
 
 
+def _keep_marks(new: dict, old) -> dict:
+    """New keywords never wipe "parked once by a rule" (the owner brought it back: it is not parked again)."""
+    return {**new, **{k: v for k, v in (old if isinstance(old, dict) else {}).items() if k in ("niche_parked", "one_src_parked")}}
+
+
 def auto_metadata(clip_id: int, extra_keywords: list[str] | None = None, hint: str | None = None, fresh: bool = False) -> dict:
     """Write title, description and tags from researched keywords and remember which keywords were chosen.
     After this the clip counts as written by the system again (not edited by hand)."""
@@ -359,7 +364,7 @@ def auto_metadata(clip_id: int, extra_keywords: list[str] | None = None, hint: s
     with SessionLocal() as s:
         clip = s.get(Clip, clip_id)
         clip.title, clip.description, clip.tags = meta["title"], meta["description"], meta["tags"]
-        clip.kw, clip.meta_edited = meta["kw"], False
+        clip.kw, clip.meta_edited = _keep_marks(meta["kw"], clip.kw), False
         s.commit()
     return meta
 
@@ -415,9 +420,11 @@ def freshen_clip(clip_id: int, force: bool = False) -> bool:
         if meta["kw"]["net"] == "offline":
             return False
         with SessionLocal() as s:  # only if nothing happened meanwhile (an upload starting, an edit by hand)
+            now = s.get(Clip, clip_id)
+            kw_new = _keep_marks(meta["kw"], now.kw if now is not None else None)
             done = s.execute(update(Clip).where(Clip.id == clip_id, Clip.status == status, Clip.meta_edited.isnot(True),
                                                 Clip.youtube_id.is_(None))
-                             .values(title=meta["title"], description=meta["description"], tags=meta["tags"], kw=meta["kw"]))
+                             .values(title=meta["title"], description=meta["description"], tags=meta["tags"], kw=kw_new))
             s.commit()
             return done.rowcount == 1
     except Exception:  # noqa: BLE001

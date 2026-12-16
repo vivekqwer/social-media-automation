@@ -125,3 +125,63 @@ with SessionLocal() as s:
     s.add(pk); s.commit()
     ok(onesource.shown_elsewhere(s, pk), "[review] un-park: an extra Short of a video already on the channel is skipped")
 ok("onesource.shown_elsewhere" in inspect.getsource(autopilot.unpark_due), "[review] the un-park job asks the rule")
+
+# ---------------------------------------------------------------- videos from the PC folder that were cut from a source (16 Dec 2026)
+from app import niche_guard, pcfolder  # noqa: E402
+from app.db import PcItem, Worker  # noqa: E402
+with SessionLocal() as s:
+    s.query(Clip).filter(Clip.status.in_(("queued", "rendered"))).update({"status": "draft"}); s.commit()
+    w = Worker(name="pc", token_hash="x") if hasattr(Worker, "token_hash") else Worker(name="pc")
+    s.add(w); s.flush()
+    def item(n, title, vid, mode, hrs, share=None):
+        row = PcItem(sha=("%064x" % n), state="approved", tries=0, moves=0, created_at=now, worker_id=w.id, name="video.mp4", folder=f"f{n}",
+                     size=1000, duration=20.0, width=720, height=1280, info={"title": title, "source": "https://youtu.be/" + vid, "licence": "CC BY"})
+        p = share or Project(url="u", video_id=vid, title=title, tags=["a", "b", "c"], channel="c", channel_url="https://x/" + vid, mode=mode)
+        s.add_all([row, p]); s.flush()
+        c = Clip(project_id=p.id, start=0, end=20, status="queued", destination_id=dest.id, publish_at=now + timedelta(hours=hrs), title=title,
+                 pc_item_id=row.id, meta_edited=True)
+        s.add(c); s.flush(); row.clip_id = c.id
+        return row, p, c
+    r1, p1, k1 = item(1, "Masala Dosa street food", "PCVID000001", "cc", 30)
+    r2, _, k2 = item(2, "Masala Dosa street food", "PCVID000001", "cc", 50, p1)
+    r3, _, k3 = item(3, "Vietnam Visa for Indians", "PCVID000003", "cc", 60)
+    r4, _, k4 = item(4, "My Vietnam trip", "", "original", 70)
+    for i in range(5):
+        item(10 + i, f"Paneer curry recipe {i}", f"PCVID00010{i}", "cc", 80 + i)
+    s.commit(); P_ = dict(k1=k1.id, k2=k2.id, k3=k3.id, k4=k4.id, r2=r2.id, r3=r3.id)
+    f = pcfolder.video_path(k2); f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(b"v"); k2.output_path = str(f); s.commit()
+got = onesource.sweep()
+ok(any(x["id"] == P_["r2"] for x in pcfolder.listing(SessionLocal())["recent"]), "[review] a set-aside PC video is always in the list")
+with SessionLocal() as s:
+    ok(got["ids"] == [P_["k2"]] and s.get(Clip, P_["k1"]).status == "queued", f"[pc] the second Short of one source from the PC folder is parked ({got['ids']})")
+    row = s.get(PcItem, P_["r2"])
+    ok(row.state == "skipped" and "one Short per source" in row.note and not f.exists(), "[pc] ... shown as skipped, the server's copy is gone (the PC keeps its file)")
+    ok("From my PC" in s.get(Clip, P_["k2"]).error, "[pc] ... the note says where to bring it back")
+niche_guard.set_enabled(True) if hasattr(niche_guard, "set_enabled") else None
+real = niche_guard.profile
+niche_guard.profile = lambda s_, did: {"label": "food", "stems": niche_guard._video_stems("dosa paneer curry recipe street food masala", []), "typical": set(), "indian": False} if did == 1 else None
+blk = niche_guard.blocked_hit; niche_guard.blocked_hit = lambda *a: ""
+got = niche_guard.apply()
+with SessionLocal() as s:
+    k3 = s.get(Clip, P_["k3"])
+    ok(got["parked"] == 1 and k3.status == "draft" and k3.error.startswith("Parked: off topic"), f"[pc] an off-topic source video from the PC folder is parked ({got})")
+    ok("From my PC" in k3.error and s.get(PcItem, P_["r3"]).state == "skipped", "[pc] ... skipped in the list, with the way back")
+    ok(s.get(Clip, P_["k4"]).status == "queued", "[pc] my own recording is never touched")
+    row = s.get(PcItem, P_["r3"])
+    ok(pcfolder.unskip(s, row) == "", "[pc] Back in the list")
+    pcfolder.main_destination = lambda s_: s_.get(Destination, 1)
+    c, why = pcfolder.approve(s, s.get(PcItem, P_["r3"]))
+    ok(c is not None and c.id == P_["k3"] and c.status == "queued" and c.pc_item_id == P_["r3"], f"[pc] approve: the same clip again, no duplicate ({why})")
+ok(niche_guard.apply()["parked"] == 0, "[pc] brought back by the owner: never parked again")
+niche_guard.profile, niche_guard.blocked_hit = real, blk
+with SessionLocal() as s:
+    s.get(PcItem, P_["r3"]).state = "new"; s.commit()
+    c, why = pcfolder.approve(s, s.get(PcItem, P_["r3"]))
+    ok(c is None and "twice" in why, f"[review] a PC video that waits already is never approved a second time ({why})")
+from app import metadata  # noqa: E402
+ok(metadata._keep_marks({"lead": "x"}, {"niche_parked": "t", "one_src_parked": True, "lead": "old"}) == {"lead": "x", "niche_parked": "t", "one_src_parked": True},
+   "[review] new keywords keep the marks")
+with SessionLocal() as s:
+    pk = s.get(Clip, P_["k2"]); pk.error = "Parked: off topic for Foody"; s.commit()
+autopilot.unpark_due(force=50)
+ok(SessionLocal().get(Clip, P_["k2"]).status == "draft", "[review] the daily un-park never takes a PC video")

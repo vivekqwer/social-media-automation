@@ -10,7 +10,9 @@ on a channel gets at most ONE Short of each source video:
     the hourly re-spacing (tuneups.respace_waiting) closes the freed days;
   * the last gate before an upload (scheduler._process_queue): a clip whose video is already on the channel is parked.
 
-Never touched: my own videos (Upload my video, original reels, the folder on the PC), films and long compilations,
+Videos from the PC folder that were cut from a source video count too (16 Dec 2026).
+
+Never touched: my own videos (Upload my video, original reels, my own recordings in the PC folder), films and long compilations,
 a parked clip the owner brought back by hand (Render, then Approve: kw "one_src_parked" marks it), videos already
 on YouTube.
 
@@ -18,7 +20,9 @@ Setting one_per_source: "1" on, "0" off. The owner's copy starts ON (migrate, on
 """
 import logging
 
-from .db import Clip, Project, SessionLocal, get_setting, set_setting
+from sqlalchemy import update
+
+from .db import Clip, PcItem, Project, SessionLocal, get_setting, set_setting
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +51,7 @@ def migrate() -> str:
 
 def exempt(c: Clip, p: Project | None) -> bool:
     """Clips this rule never looks at."""
-    if p is None or c.pc_item_id or p.mode in ("original", "own", "film"):
+    if p is None or p.mode in ("original", "own", "film"):
         return True
     kw = c.kw if isinstance(c.kw, dict) else {}
     return bool(kw.get("long") or kw.get("film"))
@@ -96,11 +100,22 @@ def shown_elsewhere(s, c: Clip) -> bool:
     return bool(_others(s, c, p))
 
 
-def _park(c: Clip, other: Clip, why: str):
-    c.kw = {**(c.kw if isinstance(c.kw, dict) else {}), "one_src_parked": True}
-    c.status, c.autoqueue, c.publish_at = "draft", False, None
-    c.error = (f"{NOTE}: clip #{other.id} of the same video {why}, so this one would look like a repeat on the "
-               "channel. Nothing was deleted — to use it anyway press Render, then Approve.")
+def _park(s, c: Clip, other: Clip, why: str) -> bool:
+    """False = it started to upload in the meantime: left alone."""
+    how = "Clips → From my PC → Show again, then Approve" if c.pc_item_id else "press Render, then Approve"
+    note = (f"{NOTE}: clip #{other.id} of the same video {why}, so this one would look like a repeat on the "
+               "channel. Nothing was deleted — to use it anyway: " + how + ".")
+    done = s.execute(update(Clip).where(Clip.id == c.id, Clip.status == c.status, Clip.youtube_id.is_(None)).values(
+        status="draft", autoqueue=False, publish_at=None, error=note,
+        kw={**(c.kw if isinstance(c.kw, dict) else {}), "one_src_parked": True}))
+    if done.rowcount != 1:
+        return False
+    s.refresh(c)
+    if c.pc_item_id:
+        from .pcfolder import set_aside
+
+        set_aside(s, c, note)
+    return True
 
 
 def made_already(s, p: Project, destination_id) -> bool:
@@ -117,7 +132,7 @@ def upload_ok(s, c: Clip, p: Project | None) -> bool:
     up = [o for o in _others(s, c, p) if live_on_channel(o)]
     if not up:
         return True
-    _park(c, up[0], "is already on the channel")
+    _park(s, c, up[0], "is already on the channel")
     s.commit()
     log.info("clip %s parked at upload: clip %s of the same video is on the channel", c.id, up[0].id)
     return False
@@ -134,13 +149,14 @@ def sweep(dry: bool = False) -> dict:
     with SessionLocal() as s:
         rows = s.query(Clip, Project).join(Project, Clip.project_id == Project.id).filter(
             Clip.status.in_(WAITING), Clip.removed_at.is_(None)).all()
+        lost = {i for (i,) in s.query(PcItem.id).filter(PcItem.missing_at.isnot(None))}  # its file is gone from the PC: never "first"
         groups: dict = {}
         for c, p in rows:
             if exempt(c, p) or brought_back(c):
                 continue
             groups.setdefault((c.destination_id or 0, video_key(p)), []).append((c, p))
         for (_did, _vk), items in groups.items():
-            items.sort(key=lambda cp: (cp[0].publish_at or far, cp[0].id))
+            items.sort(key=lambda cp: (cp[0].pc_item_id in lost, cp[0].publish_at or far, cp[0].id))
             first_c, first_p = items[0]
             up = [o for o in _others(s, first_c, first_p) if live_on_channel(o)]
             if up:
@@ -149,9 +165,8 @@ def sweep(dry: bool = False) -> dict:
                 park, why, by = items[1:], "goes up first", first_c
                 out["kept"] += 1
             for c, _p in park:
-                out["ids"].append(c.id)
-                if not dry:
-                    _park(c, by, why)
+                if dry or _park(s, c, by, why):
+                    out["ids"].append(c.id)
         out["parked"] = len(out["ids"])
         if not dry:
             s.commit()

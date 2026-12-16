@@ -471,10 +471,14 @@ def _approve(s, row: PcItem, topic: str = "", auto: bool = False) -> tuple[Clip 
         return None, "Connect a YouTube channel first (My channels)."
     info = row.info
     target = s.get(Clip, _clip_ref(info)) if _clip_ref(info) else None
+    if target is None and row.clip_id:  # set aside by a rule and brought back: the same clip again (it remembers that)
+        was = s.get(Clip, row.clip_id)
+        if was is not None and was.pc_item_id == row.id:  # (still waiting or on YouTube: refused below, never a second one)
+            target = was
     p = s.get(Project, target.project_id) if target is not None else None
     if target is not None:
         if target.status not in ("draft", "failed") or target.youtube_id or target.pc_item_id not in (None, row.id):
-            return None, (f"Clip #{target.id} named in its info.json is already {target.status} — approving this "
+            return None, (f"Clip #{target.id} of this video is already {target.status} — approving this "
                           "would upload the same clip twice.")
         from .autopilot import same_moment
 
@@ -609,6 +613,27 @@ def skip(s, row: PcItem) -> str:
     row.state, row.note = "skipped", "Skipped — it stays on your PC and is not uploaded."
     s.commit()  # (a parked draft it named is free again for the daily un-parking: see claimed_clips)
     return ""
+
+
+def set_aside(s, c: Clip, why: str):
+    """A rule of the channel (off topic / one Short per video) took this PC video out of the line: it is shown as skipped in
+    Clips → From my PC, "Show again", then Approve, uses it anyway. The server's copy goes (the file stays on the PC)."""
+    row = s.get(PcItem, c.pc_item_id) if c.pc_item_id else None
+    if row is None:
+        return
+    row.state, row.note, row.wanted_at, row.lease_at = "skipped", (why or "")[:400], None, None
+    if not row.missing_at:  # the PC still has it
+        try:
+            video_path(c).unlink(missing_ok=True)
+            c.output_path = None
+        except OSError as e:
+            log.warning("PC video %s: its server copy could not be removed: %s", row.id, str(e)[:150])
+
+
+def source_made(c: Clip, p: Project | None) -> bool:
+    """A PC video cut from somebody else's video (its info.json names the source), not the owner's own recording: the
+    channel's rules count for it. Its title came from info.json, so "meta_edited" does not mean a person wrote it."""
+    return bool(c.pc_item_id and p is not None and p.mode in ("cc", "permission"))
 
 
 def unskip(s, row: PcItem) -> str:
@@ -831,7 +856,9 @@ def listing(s) -> dict:
     clips = {c.id: c for c in s.query(Clip).filter(Clip.pc_item_id.isnot(None))}
     waiting = [as_dict(r, clips.get(r.clip_id)) for r in rows if r.state in ("new", "blocked")]
     waiting.sort(key=lambda x: x["id"])
-    other = [as_dict(r, clips.get(r.clip_id)) for r in rows if r.state not in ("new", "blocked")][:60]
+    rest = [r for r in rows if r.state not in ("new", "blocked")]
+    aside = [r for r in rest if r.state == "skipped" and r.clip_id]  # set aside by a rule: always reachable, first
+    other = [as_dict(r, clips.get(r.clip_id)) for r in aside + [r for r in rest if r not in aside][:60]]
     helpers = []
     for w in s.query(Worker).filter(Worker.approved.is_(True)).order_by(Worker.id):
         if w.can and w.can != "all" and "pc" not in (w.can or "").split(","):

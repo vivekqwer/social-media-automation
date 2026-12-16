@@ -728,7 +728,8 @@ def unpark_due(force: int | None = None) -> dict:
     from .pcfolder import claimed_clips
 
     with SLOT_LOCK, SessionLocal() as s:
-        rows = s.query(Clip).filter(Clip.status == "draft", Clip.error.like(PARKED)).order_by(Clip.id).all()
+        rows = s.query(Clip).filter(Clip.status == "draft", Clip.error.like(PARKED),
+                                    Clip.pc_item_id.is_(None)).order_by(Clip.id).all()  # (a PC video: only by hand, From my PC)
         mine = claimed_clips(s)  # made on the PC and waiting in Clips -> From my PC: not made again here
         from .niche_guard import still_off
 

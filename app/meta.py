@@ -160,8 +160,11 @@ def setup(user_token: str, page_id: str | None = None) -> dict:
     pick = str(page_id) if page_id and str(page_id) in found else \
         next((pid for pid, p in found.items() if p["ig_id"]), next(iter(found)))
     set_setting("meta_on", "1")
-    set_setting("meta_error", "")
-    return choose_page(pick, long_lived=long_lived)
+    out = choose_page(pick, long_lived=long_lived)
+    requeue_lost()  # the Shorts that waited for the new login
+    for k in ("meta_error", "meta_probe_at", "meta_told_at"):
+        set_setting(k, "")
+    return {**out, "error": ""}
 
 
 def choose_page(page_id: str, long_lived: bool | None = None) -> dict:
@@ -292,13 +295,86 @@ def _tell(text: str):
         pass
 
 
+LOST_MARK = "Login refused: "  # put before Meta's words when its error CODE says it is the login / a permission
+LOST_WORDS = (LOST_MARK.strip().lower(), "access token", "session has expired", "oauth", "error validating", "must be granted", "impersonat",
+              "has not authorized application")
+PROBE_EVERY = timedelta(hours=1)  # while the login is lost: one free question to Meta an hour, nothing is posted
+TELL_EVERY = timedelta(hours=24)
+
+
+def _why(err: dict) -> str:
+    """Meta's error in words; login and permission errors (codes 10, 102, 190, 200-299) are marked as such."""
+    msg = " ".join(str((err or {}).get("message") or "").split())
+    try:
+        code = int((err or {}).get("code") or 0)
+    except (TypeError, ValueError):
+        code = 0
+    return ((LOST_MARK if code in (10, 102, 190) or 200 <= code <= 299 else "") + msg)[:200]
+
+
+def login_lost(msg) -> bool:
+    """Meta refuses the login itself (expired, or the Page permission was taken away), not this one video."""
+    low = " ".join(str(msg or "").lower().split())
+    return any(w in low for w in LOST_WORDS)
+
+
 def _fail_token(msg: str):
-    low = msg.lower()
-    if "access token" in low or "session has expired" in low or "oauth" in low or "error validating" in low:
-        if not get_setting("meta_error"):
-            set_setting("meta_error", "Meta refused the login (" + msg[:120] + "). Connect Instagram + Facebook again.")
-            _tell("⚠️ Instagram / Facebook: the Meta login stopped working. Open My channels → Instagram + Facebook and "
-                  "connect again.")
+    if not login_lost(msg) or get_setting("meta_error"):
+        return
+    set_setting("meta_error", "Meta refused the login (" + " ".join(msg.split())[:120] + "). Connect Instagram + Facebook again.")
+    set_setting("meta_probe_at", utcnow().isoformat() + "Z")
+    told = get_setting("meta_told_at")
+    if told and utcnow() - _when(told) < TELL_EVERY:
+        return
+    set_setting("meta_told_at", utcnow().isoformat() + "Z")
+    _tell("⚠️ Instagram / Facebook: the Meta login stopped working, so posting there is paused (YouTube goes on). Open "
+          "My channels → Instagram + Facebook and connect again. The Shorts that waited go out after that (older ones a few "
+          "a day).")
+
+
+def requeue_lost() -> int:
+    """Shorts that failed only because the login was lost (posted nowhere) are tried again."""
+    n = 0
+    with SessionLocal() as s:
+        for c in s.query(Clip).filter(Clip.meta_done.isnot(True), Clip.meta_result.isnot(None)).all():
+            res = c.meta_result or {}
+            errs = [res[k] for k in ("instagram_error", "facebook_error") if res.get(k)]
+            if (not errs or res.get("instagram") or res.get("facebook") or _ig_pending(res)  # (Instagram has it already)
+                    or not all(login_lost(e) for e in errs)):
+                continue
+            c.meta_result = {k: v for k, v in res.items() if k.startswith("threads")} or None
+            n += 1
+        s.commit()
+    return n
+
+
+def login_ok() -> bool:
+    """False while the login is lost: nothing is tried (no post, no alert). Once an hour Meta is asked whether the Page
+    answers again; then posting goes on by itself."""
+    if not get_setting("meta_error"):
+        return True
+    last = get_setting("meta_probe_at")
+    if last and utcnow() - _when(last) < PROBE_EVERY:
+        return False
+    set_setting("meta_probe_at", utcnow().isoformat() + "Z")
+    cfg, tok = _cfg(), _token()
+    asks = []  # the same rights the posts need: reading the Page's own posts and the Instagram account
+    if cfg.get("page_id") and cfg.get("facebook_on", True):
+        asks.append((f"{cfg['page_id']}/feed", "id"))
+    if cfg.get("ig_id") and cfg.get("instagram_on", True):
+        asks.append((f"{cfg['ig_id']}/media", "id"))
+    if not asks:
+        return False
+    try:
+        for path, fields in asks:
+            r = httpx.get(f"{GRAPH}/{path}", params={"fields": fields, "limit": 1, "access_token": tok}, timeout=30).json()
+            if "error" in r:
+                return False
+    except Exception:  # noqa: BLE001  (Meta not reachable: asked again in an hour)
+        return False
+    requeue_lost()  # before the pause ends: no post can be running now
+    set_setting("meta_error", "")
+    return True
 
 
 def _save(cid: int, out: dict):
@@ -329,20 +405,21 @@ def _publish_ig(cfg: dict, tok: str, out: dict) -> None:
     try:
         stt = httpx.get(f"{GRAPH}/{cont}", params={"fields": "status_code", "access_token": tok}, timeout=30).json()
         if "error" in stt:
-            raise RuntimeError(stt["error"].get("message", "")[:200])
+            raise RuntimeError(_why(stt["error"]))
         code = stt.get("status_code")
         if code == "FINISHED":
             pub = httpx.post(f"{GRAPH}/{cfg['ig_id']}/media_publish", data={"creation_id": cont, "access_token": tok}, timeout=60).json()
             if "error" in pub:
-                raise RuntimeError(pub["error"].get("message", "")[:200])
+                raise RuntimeError(_why(pub["error"]))
             out["instagram"] = pub["id"]
         elif code in ("ERROR", "EXPIRED"):
             raise RuntimeError(f"Instagram could not process the video ({code})")
         elif utcnow() - _when(out.get("ig_at")) > IG_WAIT:
             raise RuntimeError("Instagram did not finish the video within 2 hours")
     except Exception as e:  # noqa: BLE001
-        out["instagram_error"] = str(e)[:200]
         _fail_token(str(e))
+        if not login_lost(e):  # a lost login is not this video's fault: it stays waiting
+            out["instagram_error"] = str(e)[:200]
 
 
 def _fb_caption(ig_caption: str, fallback: str) -> str:
@@ -395,6 +472,8 @@ def crosspost(cid: int, backfill: bool = False) -> dict:
 
     if not acl.allowed("meta.use"):  # "Instagram + Facebook" is switched off for this account
         return {"skipped": "switched off for this account"}
+    if not login_ok():
+        return {"skipped": "the Meta login is lost: connect again"}
     cfg = _cfg()
     tok = _token()
     with SessionLocal() as s:
@@ -415,12 +494,11 @@ def crosspost(cid: int, backfill: bool = False) -> dict:
             r = httpx.post(f"{GRAPH}/{cfg['ig_id']}/media", data={"media_type": "REELS", "video_url": url, "caption": ig_caption,
                                                                    "share_to_feed": "true", "access_token": tok}, timeout=60).json()
             if "error" in r:
-                raise RuntimeError(r["error"].get("message", "")[:200])
+                raise RuntimeError(_why(r["error"]))
             out["ig_container"], out["ig_at"] = r["id"], utcnow().isoformat() + "Z"
             _publish_ig(cfg, tok, out)  # ready at once only in rare cases; else the 10-minute job publishes it
         except Exception as e:  # noqa: BLE001
             out["instagram_error"] = str(e)[:200]
-            _fail_token(str(e))
     if cfg.get("page_id") and cfg.get("facebook_on", True):
         try:
             fb_caption = _fb_caption(ig_caption, caption)
@@ -431,13 +509,16 @@ def crosspost(cid: int, backfill: bool = False) -> dict:
                 r = httpx.post(f"{GRAPH}/{cfg['page_id']}/videos", data={"file_url": url, "description": fb_caption, "access_token": tok},
                                timeout=120).json()
                 if "error" in r:
-                    raise RuntimeError(r["error"].get("message", "")[:200])
+                    raise RuntimeError(_why(r["error"]))
                 out["facebook"] = r["id"]
         except Exception as e:  # noqa: BLE001
             out["facebook_error"] = str(e)[:200]
-            _fail_token(str(e))
     if not _started(out):
         out = {"skipped": "Facebook and Instagram are both switched off"}
+    errs = [out[k] for k in ("instagram_error", "facebook_error") if out.get(k)]
+    if errs and all(login_lost(e) for e in errs) and not any(out.get(k) for k in ("instagram", "facebook", "ig_container")):
+        _fail_token(errs[0])  # nothing works any more: pause. One of the two refused alone does not stop the other.
+        return {"skipped": "the Meta login is lost: connect again"}  # not marked as tried: posted after the new login
     _save(cid, out)
     return out
 
@@ -451,7 +532,7 @@ def post_due() -> dict:
         return done
     from . import acl, archive
 
-    if not acl.allowed("meta.use"):
+    if not acl.allowed("meta.use") or not login_ok():
         return done
     cfg, tok, now = _cfg(), _token(), utcnow()
     with SessionLocal() as s:
@@ -459,6 +540,11 @@ def post_due() -> dict:
                 s.query(Clip).filter(Clip.meta_done.isnot(True), Clip.meta_result.isnot(None)).all() if _ig_pending(c.meta_result)]
     for cid, out in pend:
         _publish_ig(cfg, tok, out)
+        if "(EXPIRED)" in (out.get("instagram_error") or "") and not out.get("facebook") and not out.get("ig_retry"):
+            with SessionLocal() as s:  # it waited too long (a lost login): posted nowhere, so it is started again, once
+                s.get(Clip, cid).meta_result = {**{k: v for k, v in out.items() if k.startswith("threads")}, "ig_retry": True}
+                s.commit()
+            continue
         if not _ig_pending(out):
             _save(cid, out)
             done["published"] += 1 if out.get("instagram") else 0
