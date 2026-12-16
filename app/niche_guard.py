@@ -30,6 +30,7 @@ New videos: autopilot._process_video skips an off-topic video before it becomes 
 import json
 import logging
 import re
+from datetime import timedelta
 
 from sqlalchemy import update
 
@@ -191,7 +192,15 @@ INDIAN_WORDS = set("""indian india desi bharat hindi mumbai delhi kolkata chenna
     poha uttapam misal bhel sev dahi papdi lassi thandai nihari korma rogan josh kheer ladoo laddu barfi rasgulla rasmalai
     kulfi halwa masala makhani kadai keema handi malpua bhurji vorta omelet chaap kathi roll rolls pakora pakoda pakode aloo
     tikki chai sharbat sambar sambhar vadapav khaman dhokla thepla poli bonda murukku ghee tadka dum lallan bhatura chowmein
-    maggi""".split())
+    maggi appe paniyaram himachal himachali uttarakhand pahadi bombay agra raipur gurgaon noida""".split())
+# Hindi written in Latin letters ("Himachal Ki Traditional Dish", "Snowfall hua aur banaaye ...") is an Indian video too
+HINGLISH = set("""ki ka ke hai hain mein aur nahi bhi wala wali wale kaise kya pehle banaye banaaye banaya khushboo hua hui""".split())
+# a place says where, not that it is about food ("Delhi to Vietnam flight"); these words alone are often something else
+# ("Steph Curry", "she COOKS him", "rolls")
+PLACES = """delhi mumbai bombay kolkata chennai hyderabad bangalore bengaluru lucknow punjab gujarat rajasthan bengal kerala
+    kashmir amritsar jaipur varanasi surat ahmedabad pune nagpur indore bhopal patna odisha bihar assam goa maharashtra agra
+    raipur gurgaon noida himachal uttarakhand south north dubai vietnam kannada tamil telugu bharat"""
+UNSURE = "curry cook roll rolls"
 _DEVA = re.compile(r"[ऀ-ॿ]")
 
 
@@ -201,7 +210,7 @@ def indian_ok(title, tags) -> bool:
     text = " ".join([str(title or "")] + [str(t) for t in list(tags or [])[:12]])
     if _DEVA.search(text):
         return True
-    return bool(set(re.findall(r"[a-z]+", text.lower())) & INDIAN_WORDS)
+    return bool(set(re.findall(r"[a-z]+", text.lower())) & (INDIAN_WORDS | HINGLISH))
 
 
 def profile(s, dest_id: int) -> dict | None:
@@ -249,7 +258,7 @@ def profile(s, dest_id: int) -> dict | None:
         n[1] += int(on)
     typical = {u for u, (n, good) in seen.items() if n >= TYPICAL_MIN and good * 2 >= n}
     # words the Super Admin typed are the rule: a creator who sometimes posts on topic does not bring the rest along
-    indian = bool(re.search(r"indian?|desi", (typed or "") + " " + " ".join(labels), re.I)) and "food" in (
+    indian = bool(re.search(r"\bindian?\b|\bdesi\b", (typed or "") + " " + " ".join(labels), re.I)) and "food" in (
         (typed or "") + " ".join(labels)).lower()  # a channel for Indian FOOD: the source must be Indian food too
     return {"label": ", ".join(dict.fromkeys(labels))[:120], "stems": stems, "typical": set() if typed else typical,
             "blocked": blocked, "indian": indian, "niche": True}
@@ -276,8 +285,13 @@ def why_off(prof: dict | None, title: str, tags, creator_url: str | None = None,
     words = _video_stems(title, tags)
     if not words:
         return ""  # nothing to judge by: keep it
-    if words & prof["stems"]:
-        if prof.get("indian") and not indian_ok(title, tags):
+    hits = words & prof["stems"]
+    if prof.get("indian"):  # Indian food: a place or one unsure word alone does not make it about food
+        hits -= _stems(PLACES)
+        if len(hits) == 1 and hits <= _stems(UNSURE):
+            hits = set()
+    if hits:
+        if prof.get("indian") and mode != "permission" and not indian_ok(title, tags):  # (a creator who said yes: kept)
             return "Its source video (“" + str(title or "")[:70] + "”) is food, but not Indian food (this channel is Indian food)."
         return ""
     return "Its source video (“" + str(title or "")[:70] + "”) shares no topic word with the channel's niche."
@@ -527,6 +541,7 @@ def hide_uploaded(limit: int = 12) -> dict:
     return out
 
 
+PURGE_LIFE = timedelta(days=3)
 PURGE_KEY = "purge_offtopic"  # the owner asked (26-27 Nov 2026) to delete every off-topic video: runs until done
 
 
@@ -650,7 +665,10 @@ def guard_due() -> dict:
                 req = req if isinstance(req, dict) else {}
             except (TypeError, ValueError):
                 req = {}
-            out["purge"] = purge(also=req.get("also") or [], also_public=bool(req.get("public")))  # until all gone
+            if str(req.get("at") or "") < (utcnow() - PURGE_LIFE).isoformat():  # an old order: what is parked today was not
+                set_setting(PURGE_KEY, "")  # meant by it ("Nothing is deleted" stands on every parked clip)
+            else:
+                out["purge"] = purge(also=req.get("also") or [], also_public=bool(req.get("public")))  # until all gone
         out["private"] = hide_uploaded()
     except Exception:  # noqa: BLE001
         log.exception("niche guard: keeping off-topic videos private")
